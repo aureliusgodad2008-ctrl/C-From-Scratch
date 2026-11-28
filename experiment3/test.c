@@ -261,13 +261,14 @@ void viewAuditAlerts();
 void officialMenu();
 void publicMenu();
 
-/* ---------------- PRE-LOADED MUMBAI DATA WITH 3-DAY HISTORY ---------------- */
+/* ---------------- PRE-LOADED MULTI-CITY DATA (6 CITIES x 5 STATIONS) WITH 3-DAY HISTORY ---------------- */
 /*
    loadSampleData():
    Checks if STATIONS.DAT already exists. If it does, we do nothing so user-edited
    records are preserved. If this is the very first run (files don't exist yet),
-   it creates and populates all 4 .DAT files with 10 Mumbai stations, 30 AQI
-   records (3 days x 10 stations), 3 sample industries, and 3 sample audits.
+   it creates and populates all 4 .DAT files with 30 stations across 6 Indian cities
+   (5 localities per city), 90 AQI records (3 days x 30 stations), 8 multi-city
+   industrial units, and 8 sample emission audits.
 */
 void loadSampleData() {
     FILE *fp = openDataFile(STATION_FILE, "rb");
@@ -278,48 +279,100 @@ void loadSampleData() {
 
     int i, j, d;
 
-    AirStation sampleStations[10] = {
+    AirStation sampleStations[30] = {
+        /* Mumbai (5 stations) */
         {101, "Colaba",               "Mumbai"},
-        {102, "Borivali East",        "Mumbai"},
-        {103, "Kurla",                "Mumbai"},
-        {104, "Worli",                "Mumbai"},
-        {105, "Mulund West",          "Mumbai"},
-        {106, "Sion",                 "Mumbai"},
-        {107, "Malad West",           "Mumbai"},
-        {108, "Bandra Kurla Complex", "Mumbai"},
-        {109, "Andheri East",         "Mumbai"},
-        {110, "Deonar",               "Mumbai"}
+        {102, "Worli",                "Mumbai"},
+        {103, "Bandra Kurla Complex", "Mumbai"},
+        {104, "Andheri East",         "Mumbai"},
+        {105, "Deonar",               "Mumbai"},
+        /* Delhi (5 stations) */
+        {106, "Anand Vihar",          "Delhi"},
+        {107, "RK Puram",             "Delhi"},
+        {108, "Dwarka",               "Delhi"},
+        {109, "Punjabi Bagh",         "Delhi"},
+        {110, "ITO",                  "Delhi"},
+        /* Bengaluru (5 stations) */
+        {111, "Whitefield",           "Bengaluru"},
+        {112, "Silk Board",           "Bengaluru"},
+        {113, "Hebbal",               "Bengaluru"},
+        {114, "Jayanagar",            "Bengaluru"},
+        {115, "Peenya",               "Bengaluru"},
+        /* Pune (5 stations) */
+        {116, "Shivajinagar",         "Pune"},
+        {117, "Hadapsar",             "Pune"},
+        {118, "Hinjewadi",            "Pune"},
+        {119, "Kothrud",              "Pune"},
+        {120, "Pimpri-Chinchwad",     "Pune"},
+        /* Chennai (5 stations) */
+        {121, "Velachery",            "Chennai"},
+        {122, "Manali",               "Chennai"},
+        {123, "Adyar",                "Chennai"},
+        {124, "Anna Nagar",           "Chennai"},
+        {125, "Guindy",               "Chennai"},
+        /* Hyderabad (5 stations) */
+        {126, "Jubilee Hills",        "Hyderabad"},
+        {127, "Sanathnagar",          "Hyderabad"},
+        {128, "Gachibowli",           "Hyderabad"},
+        {129, "Secunderabad",         "Hyderabad"},
+        {130, "Uppal",                "Hyderabad"}
     };
 
-    float baseReadings[10][8] = {
-        {54.0,  33.0, 22.0, 38.0, 0.7, 11.0, 18.0, 0.2}, /* Colaba */
-        {65.0,  39.0, 25.0, 40.0, 0.8, 12.0, 20.0, 0.2}, /* Borivali East */
-        {77.0,  46.0, 32.0, 44.0, 0.9, 14.0, 24.0, 0.3}, /* Kurla */
-        {78.0,  47.0, 30.0, 48.0, 0.8, 15.0, 22.0, 0.2}, /* Worli */
-        {83.0,  50.0, 28.0, 42.0, 0.9, 13.0, 25.0, 0.3}, /* Mulund West */
-        {92.0,  55.0, 38.0, 46.0, 1.1, 18.0, 28.0, 0.3}, /* Sion */
-        {109.0, 62.0, 42.0, 52.0, 1.2, 16.0, 30.0, 0.4}, /* Malad West */
-        {146.0, 68.0, 50.0, 58.0, 1.4, 20.0, 34.0, 0.4}, /* BKC */
-        {148.0, 70.0, 48.0, 54.0, 1.3, 19.0, 32.0, 0.4}, /* Andheri East */
-        {184.0, 77.0, 58.0, 62.0, 1.6, 26.0, 40.0, 0.5}  /* Deonar */
+    float baseReadings[30][8] = {
+        /* Mumbai: PM10, PM2.5, NO2, O3, CO, SO2, NH3, Pb */
+        {54.0,  33.0, 22.0, 38.0, 0.7, 11.0, 18.0, 0.2},
+        {78.0,  47.0, 30.0, 48.0, 0.8, 15.0, 22.0, 0.2},
+        {146.0, 68.0, 50.0, 58.0, 1.4, 20.0, 34.0, 0.4},
+        {148.0, 70.0, 48.0, 54.0, 1.3, 19.0, 32.0, 0.4},
+        {184.0, 77.0, 58.0, 62.0, 1.6, 26.0, 40.0, 0.5},
+        /* Delhi */
+        {310.0, 165.0, 82.0, 68.0, 2.4, 28.0, 52.0, 0.7},
+        {245.0, 118.0, 66.0, 60.0, 1.9, 22.0, 42.0, 0.6},
+        {215.0, 102.0, 58.0, 56.0, 1.7, 19.0, 38.0, 0.5},
+        {272.0, 136.0, 72.0, 64.0, 2.1, 25.0, 46.0, 0.6},
+        {286.0, 144.0, 78.0, 62.0, 2.2, 24.0, 48.0, 0.6},
+        /* Bengaluru */
+        {62.0,  34.0, 26.0, 42.0, 0.7, 10.0, 16.0, 0.2},
+        {88.0,  49.0, 38.0, 48.0, 1.0, 14.0, 22.0, 0.3},
+        {58.0,  31.0, 22.0, 40.0, 0.6,  9.0, 15.0, 0.2},
+        {46.0,  25.0, 18.0, 36.0, 0.5,  8.0, 14.0, 0.1},
+        {112.0, 61.0, 44.0, 52.0, 1.2, 18.0, 28.0, 0.3},
+        /* Pune */
+        {96.0,  52.0, 34.0, 46.0, 0.9, 14.0, 24.0, 0.3},
+        {128.0, 64.0, 42.0, 50.0, 1.1, 17.0, 29.0, 0.3},
+        {74.0,  40.0, 28.0, 44.0, 0.8, 12.0, 19.0, 0.2},
+        {68.0,  37.0, 24.0, 41.0, 0.7, 11.0, 18.0, 0.2},
+        {138.0, 69.0, 46.0, 54.0, 1.3, 21.0, 32.0, 0.4},
+        /* Chennai */
+        {66.0,  35.0, 24.0, 42.0, 0.7, 12.0, 20.0, 0.2},
+        {152.0, 72.0, 52.0, 58.0, 1.5, 29.0, 36.0, 0.4},
+        {48.0,  26.0, 19.0, 35.0, 0.5,  9.0, 14.0, 0.1},
+        {72.0,  39.0, 27.0, 44.0, 0.8, 13.0, 21.0, 0.2},
+        {94.0,  51.0, 36.0, 47.0, 1.0, 16.0, 24.0, 0.3},
+        /* Hyderabad */
+        {61.0,  32.0, 22.0, 39.0, 0.6, 10.0, 17.0, 0.2},
+        {134.0, 66.0, 45.0, 53.0, 1.2, 22.0, 30.0, 0.4},
+        {79.0,  43.0, 30.0, 45.0, 0.8, 13.0, 21.0, 0.2},
+        {91.0,  49.0, 35.0, 47.0, 0.9, 15.0, 24.0, 0.3},
+        {118.0, 61.0, 41.0, 51.0, 1.1, 19.0, 28.0, 0.3}
     };
 
     /* 3-day multiplier so sample data shows an improving/changing trend in history */
     char sampleDates[3][12] = {"22-11-2026", "23-11-2026", "24-11-2026"};
     float dayScale[3] = {1.12, 1.05, 1.00};
 
-    /* Write all 10 AirStation structs in one binary write */
+    /* Write all 30 AirStation structs in one binary write */
     fp = openDataFile(STATION_FILE, "wb");
     if (fp != NULL) {
-        fwrite(sampleStations, sizeof(AirStation), 10, fp);
+        fwrite(sampleStations, sizeof(AirStation), 30, fp);
         fclose(fp);
     }
 
-    /* Generate 3 days x 10 stations = 30 AQIRecord entries and write to AQI_DATA.DAT */
+    /* Generate 3 days x 30 stations = 90 AQIRecord entries and write to AQI_DATA.DAT */
     fp = openDataFile(AQI_FILE, "wb");
     if (fp != NULL) {
         for (d = 0; d < 3; d++) {
-            for (i = 0; i < 10; i++) {
+            for (i = 0; i < 30; i++) {
                 AQIRecord r;
                 r.stationID = sampleStations[i].stationID;
                 strcpy(r.date, sampleDates[d]);
@@ -334,27 +387,37 @@ void loadSampleData() {
         fclose(fp);
     }
 
-    IndustryUnit sampleInd[3] = {
-        {201, "Mahul Refinery Unit",   "Chembur Zone", {100.0, 60.0, 80.0, 80.0, 2.0}, 500.0},
-        {202, "Andheri Steel Works",   "Andheri MIDC", {100.0, 60.0, 80.0, 80.0, 2.0}, 400.0},
-        {203, "Deonar Chemical Plant", "Deonar Zone",  {100.0, 60.0, 80.0, 80.0, 2.0}, 600.0}
+    IndustryUnit sampleInd[8] = {
+        {201, "Mahul Refinery Unit",      "Chembur (Mumbai)",        {100.0, 60.0, 80.0, 80.0, 2.0}, 500.0},
+        {202, "Andheri Steel Works",      "Andheri MIDC (Mumbai)",   {100.0, 60.0, 80.0, 80.0, 2.0}, 400.0},
+        {203, "Deonar Chemical Plant",    "Deonar (Mumbai)",         {100.0, 60.0, 80.0, 80.0, 2.0}, 600.0},
+        {204, "Okhla Thermal Boiler",     "Okhla Phase II (Delhi)",  {100.0, 60.0, 80.0, 80.0, 2.0}, 750.0},
+        {205, "Peenya Foundry Works",     "Peenya Ind. (Bengaluru)", {100.0, 60.0, 80.0, 80.0, 2.0}, 450.0},
+        {206, "Pimpri Auto Forgings",     "MIDC Bhosari (Pune)",     {100.0, 60.0, 80.0, 80.0, 2.0}, 500.0},
+        {207, "Manali Petrochem Complex", "Manali (Chennai)",        {100.0, 60.0, 80.0, 80.0, 2.0}, 650.0},
+        {208, "Sanathnagar Pharma Unit",  "IDA (Hyderabad)",         {100.0, 60.0, 80.0, 80.0, 2.0}, 550.0}
     };
 
     fp = openDataFile(INDUSTRY_FILE, "wb");
     if (fp != NULL) {
-        fwrite(sampleInd, sizeof(IndustryUnit), 3, fp);
+        fwrite(sampleInd, sizeof(IndustryUnit), 8, fp);
         fclose(fp);
     }
 
-    float sampleAudits[3][5] = {
+    float sampleAudits[8][5] = {
         {90.0,  52.0, 65.0, 60.0, 1.5}, /* Clear */
         {135.0, 72.0, 85.0, 70.0, 1.8}, /* Violation */
-        {160.0, 85.0, 95.0, 88.0, 2.5}  /* Violation */
+        {160.0, 85.0, 95.0, 88.0, 2.5}, /* Violation */
+        {210.0, 96.0, 110.0, 94.0, 2.8},/* Violation */
+        {95.0,  54.0, 70.0, 62.0, 1.4}, /* Clear */
+        {118.0, 68.0, 76.0, 74.0, 1.9}, /* Violation */
+        {142.0, 75.0, 92.0, 84.0, 2.1}, /* Violation */
+        {88.0,  49.0, 68.0, 58.0, 1.3}  /* Clear */
     };
 
     fp = openDataFile(AUDIT_FILE, "wb");
     if (fp != NULL) {
-        for (i = 0; i < 3; i++) {
+        for (i = 0; i < 8; i++) {
             AuditRecord a;
             float excess = 0.0;
             a.industryID = sampleInd[i].industryID;
@@ -980,15 +1043,15 @@ void viewAQIReport() {
 
     printf("-------------------------------------------------------------------------\n");
     printf("CPCB Safe Limits: PM10 <= 100 (Range 0-430+) | PM2.5 <= 60 (Range 0-250+)\n");
-    if (validStations >= 3) {
+    if (validStations >= 1) {
         cityAvg = totalAQI / validStations;
-        printf("Mumbai City Average AQI (%d places): %.2f (%s)\n",
+        printf("Multi-City Average AQI (%d places): %.2f (%s)\n",
                validStations, cityAvg, getCategory((int)(cityAvg + 0.5)));
         printf("Cleanest Area: %s (%d) | Worst Hotspot: %s (%d) | Above Safe (>100): %d\n",
                cleanestName, minAQI, worstName, maxAQI, aboveSafe);
         printf("City Advisory: %s\n", getHealthAdvisory((int)(cityAvg + 0.5)));
     } else {
-        printf("City Summary: Need at least 3 valid stations (Found: %d).\n", validStations);
+        printf("Summary: No valid stations found.\n");
     }
 }
 
@@ -1395,12 +1458,45 @@ static int checkAuth(const char *pass) {
     return pass != NULL && strcmp(pass, getOfficialPassword()) == 0;
 }
 
-/* Handles `--json report`: emits all stations, city average, cleanest/worst hotspot, and advisory */
-static void jsonReport() {
+/* Case-insensitive string equality helper (for city filter matching like "delhi" == "Delhi") */
+static int strEqualsIgnoreCase(const char *a, const char *b) {
+    if (a == NULL || b == NULL) return 0;
+    while (*a && *b) {
+        unsigned char ca = (unsigned char)*a;
+        unsigned char cb = (unsigned char)*b;
+        if (ca >= 'A' && ca <= 'Z') ca += 32;
+        if (cb >= 'A' && cb <= 'Z') cb += 32;
+        if (ca != cb) return 0;
+        a++; b++;
+    }
+    return *a == '\0' && *b == '\0';
+}
+
+typedef struct {
+    char city[25];
+    int stationCount;
+    int validCount;
+    int aboveSafe;
+    float totalAQI;
+    int minAQI;
+    int maxAQI;
+    char cleanestName[30];
+    char worstName[30];
+} CityStat;
+
+/*
+   Handles `--json report [city]`:
+   Emits filtered stations, ALL available cities, per-city summaries (citySummaries),
+   plus aggregate average, cleanest/worst hotspot, and advisory for the active filter.
+*/
+static void jsonReport(const char *cityFilter) {
     FILE *fp = openDataFile(STATION_FILE, "rb");
     AirStation s;
     AQIRecord r;
-    int first = 1, validStations = 0, aboveSafe = 0;
+    CityStat cities[64];
+    int cityCount = 0;
+    int hasFilter = (cityFilter != NULL && cityFilter[0] != '\0' && !strEqualsIgnoreCase(cityFilter, "ALL"));
+    int first = 1, validStations = 0, aboveSafe = 0, i;
     int minAQI = 9999, maxAQI = -1;
     char cleanestName[30] = "N/A", worstName[30] = "N/A";
     float totalAQI = 0.0f;
@@ -1409,6 +1505,48 @@ static void jsonReport() {
     if (fp != NULL) {
         while (fread(&s, sizeof(AirStation), 1, fp) == 1) {
             int hasReading = getLatestAQI(s.stationID, &r);
+            int cIdx = -1;
+
+            /* Record per-city stats across ALL cities regardless of active filter */
+            for (i = 0; i < cityCount; i++) {
+                if (strEqualsIgnoreCase(cities[i].city, s.city)) {
+                    cIdx = i;
+                    break;
+                }
+            }
+            if (cIdx == -1 && cityCount < 64) {
+                cIdx = cityCount++;
+                snprintf(cities[cIdx].city, sizeof(cities[cIdx].city), "%s", s.city);
+                cities[cIdx].stationCount = 0;
+                cities[cIdx].validCount = 0;
+                cities[cIdx].aboveSafe = 0;
+                cities[cIdx].totalAQI = 0.0f;
+                cities[cIdx].minAQI = 9999;
+                cities[cIdx].maxAQI = -1;
+                strcpy(cities[cIdx].cleanestName, "N/A");
+                strcpy(cities[cIdx].worstName, "N/A");
+            }
+            if (cIdx != -1) {
+                cities[cIdx].stationCount++;
+                if (hasReading && r.aqi >= 0) {
+                    cities[cIdx].validCount++;
+                    cities[cIdx].totalAQI += r.aqi;
+                    if (r.aqi > 100) cities[cIdx].aboveSafe++;
+                    if (r.aqi < cities[cIdx].minAQI) {
+                        cities[cIdx].minAQI = r.aqi;
+                        strcpy(cities[cIdx].cleanestName, s.stationName);
+                    }
+                    if (r.aqi > cities[cIdx].maxAQI) {
+                        cities[cIdx].maxAQI = r.aqi;
+                        strcpy(cities[cIdx].worstName, s.stationName);
+                    }
+                }
+            }
+
+            if (hasFilter && !strEqualsIgnoreCase(s.city, cityFilter)) {
+                continue;
+            }
+
             if (!first) putchar(',');
             first = 0;
 
@@ -1444,9 +1582,38 @@ static void jsonReport() {
         }
         fclose(fp);
     }
+
+    printf("],\"cities\":[");
+    for (i = 0; i < cityCount; i++) {
+        if (i > 0) putchar(',');
+        printJsonStr(cities[i].city);
+    }
+
+    printf("],\"citySummaries\":[");
+    for (i = 0; i < cityCount; i++) {
+        if (i > 0) putchar(',');
+        printf("{\"city\":");
+        printJsonStr(cities[i].city);
+        printf(",\"stationCount\":%d,\"validCount\":%d,\"aboveSafe\":%d",
+               cities[i].stationCount, cities[i].validCount, cities[i].aboveSafe);
+        if (cities[i].validCount > 0) {
+            float avg = cities[i].totalAQI / cities[i].validCount;
+            int rnd = (int)(avg + 0.5f);
+            printf(",\"averageAqi\":%.2f,\"category\":", avg);
+            printJsonStr(getCategory(rnd));
+            printf(",\"cleanest\":{\"name\":");
+            printJsonStr(cities[i].cleanestName);
+            printf(",\"aqi\":%d},\"worst\":{\"name\":", cities[i].minAQI);
+            printJsonStr(cities[i].worstName);
+            printf(",\"aqi\":%d}}", cities[i].maxAQI);
+        } else {
+            printf(",\"averageAqi\":null,\"category\":\"Insufficient\"}");
+        }
+    }
+
     printf("],\"validCount\":%d,\"aboveSafe\":%d", validStations, aboveSafe);
 
-    if (validStations >= 3) {
+    if (validStations >= 1) {
         float cityAvg = totalAQI / validStations;
         int rounded = (int)(cityAvg + 0.5f);
         printf(",\"cityAverage\":%.2f,\"cityCategory\":", cityAvg);
@@ -1893,7 +2060,7 @@ static int runJsonCli(int argc, char *argv[]) {
     cmd = argv[2];
 
     if (strcmp(cmd, "report") == 0) {
-        jsonReport();
+        jsonReport(argc >= 4 ? argv[3] : NULL);
     } else if (strcmp(cmd, "detail") == 0 && argc >= 4) {
         if (!parseStrictInt(argv[3], &id)) {
             printf("{\"found\":false,\"error\":\"Invalid station ID.\"}\n");

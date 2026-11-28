@@ -367,8 +367,13 @@ public class Server {
 
         private String dispatch(Map<String, String> p, String pass) throws Exception {
             switch (action) {
-                case "report":
+                case "report": {
+                    String city = cleanLine(p.get("city"));
+                    if (!city.isEmpty() && !"ALL".equalsIgnoreCase(city)) {
+                        return runCJson("report", city);
+                    }
                     return runCJson("report");
+                }
 
                 case "detail":
                     return runCJson("detail", cleanNum(p.get("id"), "-1"));

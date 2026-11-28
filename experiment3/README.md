@@ -1,6 +1,6 @@
-# Mumbai AQI & Industrial Emission Auditor
+# India Multi-City AQI & Industrial Emission Auditor
 
-A full-stack municipal air quality monitoring and industrial emission auditing web application powered by a **C backend engine (`test.c`)**, binary `.DAT` storage, a zero-dependency **Java 21 HTTP bridge (`Server.java`)**, and a **vanilla HTML/CSS/JS** frontend with **Chart.js** and **WebGL2**.
+A full-stack multi-city air quality monitoring and industrial emission auditing web application powered by a **C backend engine (`test.c`)**, binary `.DAT` storage (**30 stations across 6 Indian cities** + **8 industrial units**), a zero-dependency **Java 21 HTTP bridge (`Server.java`)**, and a responsive mobile/tablet/desktop **vanilla HTML/CSS/JS** frontend with **Chart.js** and **WebGL2**.
 
 ## Project Structure
 

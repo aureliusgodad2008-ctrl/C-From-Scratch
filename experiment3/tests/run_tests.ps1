@@ -25,8 +25,12 @@ try {
     $env:OFFICIAL_PASSWORD = "TEST PASS 2026"
 
     $report = .\aqi_system.exe --json report | ConvertFrom-Json
-    if ($report.stations.Count -ne 10) { throw "Expected 10 seeded stations, got $($report.stations.Count)" }
+    if ($report.stations.Count -ne 30) { throw "Expected 30 seeded stations, got $($report.stations.Count)" }
+    if ($report.cities.Count -ne 6 -or $report.citySummaries.Count -ne 6) { throw "Expected 6 cities and 6 citySummaries" }
     if (-not (Test-Path (Join-Path $tempDir "STATIONS.DAT"))) { throw "DATA_DIR seeding failed" }
+
+    $delhiOnly = .\aqi_system.exe --json report Delhi | ConvertFrom-Json
+    if ($delhiOnly.stations.Count -ne 5 -or $delhiOnly.cities.Count -ne 6) { throw "Expected 5 Delhi stations and 6 total cities" }
 
     $badId = .\aqi_system.exe --json detail abc | ConvertFrom-Json
     if ($badId.found -ne $false) { throw "Invalid detail ID was not rejected" }
@@ -69,7 +73,10 @@ try {
     if (-not $loginResp.ok -or [string]::IsNullOrEmpty($loginResp.token)) { throw "Valid login failed" }
 
     $indResp = curl.exe --noproxy '*' -s -X POST -H "X-Session-Token: $($loginResp.token)" http://127.0.0.1:8080/api/industries | ConvertFrom-Json
-    if (-not $indResp.ok -or $indResp.industries.Count -lt 3) { throw "Session token industries call failed" }
+    if (-not $indResp.ok -or $indResp.industries.Count -ne 8) { throw "Expected 8 seeded industries, got $($indResp.industries.Count)" }
+
+    $delhiHttp = curl.exe --noproxy '*' -s -X POST -d "city=Delhi" http://127.0.0.1:8080/api/report | ConvertFrom-Json
+    if ($delhiHttp.stations.Count -ne 5 -or $delhiHttp.citySummaries.Count -ne 6) { throw "HTTP city=Delhi filter failed" }
 
     $badBatch = curl.exe --noproxy '*' -s -X POST -H "X-Session-Token: $($loginResp.token)" -d "date=28-11-2026&hours=24&count=1.5" http://127.0.0.1:8080/api/sync-batch | ConvertFrom-Json
     if ($badBatch.ok -ne $false) { throw "Decimal sync-batch count was not rejected safely" }
@@ -91,7 +98,7 @@ try {
     if (-not $delSt.ok -or $delSt.removedHistory -lt 1) { throw "HTTP delete-station cascade failed" }
 
     $reportAfterDel = curl.exe --noproxy '*' -s http://127.0.0.1:8080/api/report | ConvertFrom-Json
-    if ($reportAfterDel.stations.Count -ne 9) { throw "Expected 9 stations after delete, got $($reportAfterDel.stations.Count)" }
+    if ($reportAfterDel.stations.Count -ne 29) { throw "Expected 29 stations after delete, got $($reportAfterDel.stations.Count)" }
 
     $null = curl.exe --noproxy '*' -s -X POST -H "X-Session-Token: $($loginResp.token)" http://127.0.0.1:8080/api/logout
     $afterLogoutCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" -X POST -H "X-Session-Token: $($loginResp.token)" http://127.0.0.1:8080/api/industries

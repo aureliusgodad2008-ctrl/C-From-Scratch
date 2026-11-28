@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Mumbai AQI &amp; Industrial Emission Auditor</title>
+    <title>India AQI Monitor &amp; Industrial Emission Auditor</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%232563eb'/><text x='50%' y='56%' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold' font-size='22'>AQI</text></svg>">
     <link rel="stylesheet" href="style.css">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
@@ -12,14 +12,14 @@
     <!-- Top Scroll Progress Bar -->
     <div id="scrollProgress" class="scroll-progress"></div>
 
-    <!-- Compact Single-Row Glassmorphic Navbar -->
+    <!-- Responsive Glassmorphic Navbar (Collapsible on Phones & Tablets) -->
     <header class="topbar">
         <div class="topbar-inner">
             <a href="#homeTab" class="brand" onclick="scrollToSection('homeTab', event)">
                 <div class="brand-emblem">AQI</div>
                 <div>
-                    <h1>Mumbai AQI</h1>
-                    <p class="subtitle">CPCB C-Engine</p>
+                    <h1>India AQI</h1>
+                    <p class="subtitle">Multi-City C-Engine</p>
                 </div>
             </a>
 
@@ -39,6 +39,7 @@
                 <span id="roleBadge" class="badge badge-public">Public</span>
                 <button id="loginOpenBtn" class="btn btn-primary btn-sm">Official Login</button>
                 <button id="logoutBtn" class="btn btn-danger btn-sm hidden">Logout</button>
+                <button type="button" id="navToggleBtn" class="nav-toggle" aria-label="Toggle navigation menu" aria-expanded="false">☰</button>
             </div>
         </div>
     </header>
@@ -79,15 +80,15 @@
         <div class="container hero-content">
             <div class="hero-grid">
                 <div class="hero-left reveal revealed">
-                    <span class="pill-label">MUMBAI MUNICIPAL ENVIRONMENTAL INTELLIGENCE</span>
+                    <span class="pill-label">MULTI-CITY ENVIRONMENTAL INTELLIGENCE</span>
                     <h2>Breathe Smarter.<br><span class="gradient-text">Audit Every Emission.</span></h2>
                     <p class="hero-desc">
-                        Check live Mumbai air quality, inspect <strong>30-day historical trends</strong>, get personalized
-                        <strong>health &amp; mask recommendations</strong>, and track industrial emission compliance —
-                        all powered by an upgraded <strong>6-band CPCB C engine (<code>test.c</code>)</strong> and binary <code>.DAT</code> storage.
+                        Monitor live air quality across <strong>multiple Indian cities &amp; localities</strong>, inspect
+                        <strong>30-day historical trends</strong>, get personalized <strong>health &amp; mask recommendations</strong>,
+                        and audit industrial compliance — powered by a <strong>6-band CPCB C engine (<code>test.c</code>)</strong>.
                     </p>
                     <div class="hero-actions">
-                        <button class="btn btn-primary" onclick="scrollToSection('aqiTab')">Explore Mumbai AQI</button>
+                        <button class="btn btn-primary" onclick="scrollToSection('aqiTab')">Explore City AQI</button>
                         <button class="btn btn-glass" onclick="scrollToSection('historyTab')">View Past AQI Graphs</button>
                         <button class="btn btn-glass" onclick="scrollToSection('detailTab')">Health Action Plan</button>
                     </div>
@@ -95,7 +96,7 @@
 
                 <!-- Circular Ring Gauge Card -->
                 <div class="hero-gauge-box glass-card reveal revealed">
-                    <span class="gauge-label">Mumbai City Average AQI</span>
+                    <span class="gauge-label" id="heroGaugeLabel">All Cities Average AQI</span>
                     <div class="aqi-ring-wrap">
                         <svg class="aqi-ring" viewBox="0 0 160 160">
                             <circle class="ring-bg" cx="80" cy="80" r="66"></circle>
@@ -148,18 +149,20 @@
     </section>
 
     <main class="container main-flow">
-        <!-- ==================== SECTION 2: LIVE MUMBAI AQI + COMPARISON BAR CHART ==================== -->
+        <!-- ==================== SECTION 2: LIVE MULTI-CITY AQI + COMPARISON BAR CHART ==================== -->
         <section id="aqiTab" class="page-section reveal">
             <div class="section-header">
-                <span class="section-tag">01 / LIVE MUMBAI MONITOR</span>
-                <h2>Locality-Wise Air Quality &amp; Visual Comparison</h2>
-                <p>Compare all Mumbai localities at a glance. Click any bar on the chart or click <strong>Inspect</strong> on any row to see its detailed health advice and past trends.</p>
+                <span class="section-tag">01 / LIVE MULTI-CITY MONITOR</span>
+                <h2>City &amp; Locality Air Quality Comparison</h2>
+                <p>Compare cities at a glance or pick any city pill below to inspect its stations. Click any bar on the chart or tap <strong>Inspect</strong> on any station.</p>
             </div>
+
+            <div id="cityPillBar" class="city-pill-bar"></div>
 
             <div class="glass-card card-pad mb-20">
                 <div class="card-header mb-12">
-                    <h3>Mumbai Localities AQI Comparison</h3>
-                    <span class="hint">Click a station bar to inspect its safe limits &amp; health plan</span>
+                    <h3 id="cityChartTitle">Cities Average AQI Comparison</h3>
+                    <span class="hint" id="cityChartHint">Click a city bar to drill down into its localities</span>
                 </div>
                 <div class="chart-box-sm">
                     <canvas id="cityBarChart"></canvas>
@@ -169,8 +172,11 @@
             <div class="glass-card card-pad">
                 <div class="toolbar">
                     <div class="inline-form">
-                        <input type="text" id="stationSearch" placeholder="Search locality (e.g. Andheri, Colaba)...">
-                        <select id="categoryFilter">
+                        <select id="cityFilter" aria-label="Filter by city">
+                            <option value="ALL">All Cities</option>
+                        </select>
+                        <input type="text" id="stationSearch" placeholder="Search locality or ID (e.g. Anand Vihar, Colaba)...">
+                        <select id="categoryFilter" aria-label="Filter by AQI category">
                             <option value="ALL">All Categories</option>
                             <option value="Good">Good (0-50)</option>
                             <option value="Satisfactory">Satisfactory (51-100)</option>
@@ -182,7 +188,7 @@
                     </div>
                     <div class="inline-form">
                         <button id="syncLiveAllBtn" class="btn btn-primary official-only hidden" onclick="syncAllMumbaiLive()">
-                            Sync Live Mumbai AQI (Open-Meteo)
+                            Sync Live AQI (Open-Meteo)
                         </button>
                         <button class="btn btn-glass" onclick="exportAqiCsv()">Export CSV</button>
                         <button class="btn btn-glass" onclick="loadReport()">Refresh From C</button>
@@ -201,11 +207,11 @@
                 </div>
 
                 <div class="table-wrap">
-                    <table>
+                    <table class="mobile-cards-table">
                         <thead>
                             <tr>
                                 <th>ID</th>
-                                <th>Mumbai Locality</th>
+                                <th>Locality / Station</th>
                                 <th>City</th>
                                 <th>PM10 (&le; 100)</th>
                                 <th>PM2.5 (&le; 60)</th>
@@ -262,7 +268,7 @@
                     <button class="btn btn-glass btn-sm" onclick="loadStationHistory()">Reload C Archive</button>
                 </div>
                 <div class="table-wrap">
-                    <table>
+                    <table class="mobile-cards-table">
                         <thead>
                             <tr>
                                 <th>Date</th>
@@ -339,7 +345,7 @@
                 <div class="glass-card card-pad">
                     <h3 class="mb-12">8-Pollutant Safe-Limit Audit</h3>
                     <div class="table-wrap">
-                        <table>
+                        <table class="mobile-cards-table">
                             <thead>
                                 <tr>
                                     <th>Pollutant</th>
@@ -374,7 +380,7 @@
                     </div>
                 </div>
                 <div class="table-wrap">
-                    <table>
+                    <table class="mobile-cards-table">
                         <thead>
                             <tr>
                                 <th>ID</th>
@@ -488,9 +494,9 @@
                 <div class="glass-card card-pad">
                     <h3>Register Air Monitoring Station</h3>
                     <form id="stationForm" class="form-stack">
-                        <label>New Station ID <input type="number" id="stId" placeholder="e.g. 111" required></label>
+                        <label>New Station ID <input type="number" id="stId" placeholder="e.g. 131" required></label>
                         <label>Station / Locality Name <input type="text" id="stName" placeholder="e.g. Powai" required></label>
-                        <label>City <input type="text" id="stCity" value="Mumbai" required></label>
+                        <label>City <input type="text" id="stCity" value="Mumbai" placeholder="e.g. Mumbai, Delhi, Pune" required></label>
                         <button type="submit" class="btn btn-primary">Save to STATIONS.DAT</button>
                     </form>
                 </div>

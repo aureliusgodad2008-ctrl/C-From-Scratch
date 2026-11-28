@@ -13,6 +13,9 @@ let officialSessionToken = null;
 let stationsCache = [];
 let alertsCache = [];
 let industriesCache = [];
+let citySummariesCache = [];
+let availableCitiesCache = [];
+let currentCityFilter = 'ALL';
 let cityBarChart = null;
 let historyLineChart = null;
 let pollutantBarChart = null;
@@ -20,7 +23,9 @@ let currentHistoryDays = 7;
 let currentHistoryMetric = 'aqi';
 let lastHistoryDailyData = [];
 
-const MUMBAI_COORDS_BY_NAME = {
+/* Built-in coordinate lookup for all 6 seeded Indian cities & 30 localities (plus geocoding fallback) */
+const INDIA_COORDS_BY_NAME = {
+    /* Mumbai */
     "colaba": { lat: 18.9067, lon: 72.8147 },
     "navy nagar": { lat: 18.8980, lon: 72.8095 },
     "borivali": { lat: 19.2288, lon: 72.8541 },
@@ -39,7 +44,44 @@ const MUMBAI_COORDS_BY_NAME = {
     "kandivali": { lat: 19.2045, lon: 72.8520 },
     "byculla": { lat: 18.9750, lon: 72.8295 },
     "mazgaon": { lat: 18.9690, lon: 72.8422 },
-    "vile parle": { lat: 19.0990, lon: 72.8440 }
+    "vile parle": { lat: 19.0990, lon: 72.8440 },
+    /* Delhi */
+    "anand vihar": { lat: 28.6469, lon: 77.3160 },
+    "rk puram": { lat: 28.5660, lon: 77.1767 },
+    "dwarka": { lat: 28.5921, lon: 77.0460 },
+    "punjabi bagh": { lat: 28.6619, lon: 77.1242 },
+    "ito": { lat: 28.6289, lon: 77.2405 },
+    /* Bengaluru */
+    "whitefield": { lat: 12.9698, lon: 77.7500 },
+    "silk board": { lat: 12.9177, lon: 77.6238 },
+    "hebbal": { lat: 13.0358, lon: 77.5970 },
+    "jayanagar": { lat: 12.9308, lon: 77.5838 },
+    "peenya": { lat: 13.0285, lon: 77.5197 },
+    /* Pune */
+    "shivajinagar": { lat: 18.5308, lon: 73.8475 },
+    "hadapsar": { lat: 18.5089, lon: 73.9259 },
+    "hinjewadi": { lat: 18.5913, lon: 73.7389 },
+    "kothrud": { lat: 18.5074, lon: 73.8077 },
+    "pimpri": { lat: 18.6298, lon: 73.7997 },
+    /* Chennai */
+    "velachery": { lat: 12.9815, lon: 80.2180 },
+    "manali": { lat: 13.1667, lon: 80.2667 },
+    "adyar": { lat: 13.0012, lon: 80.2565 },
+    "anna nagar": { lat: 13.0850, lon: 80.2101 },
+    "guindy": { lat: 13.0067, lon: 80.2206 },
+    /* Hyderabad */
+    "jubilee hills": { lat: 17.4326, lon: 78.4071 },
+    "sanathnagar": { lat: 17.4563, lon: 78.4437 },
+    "gachibowli": { lat: 17.4401, lon: 78.3489 },
+    "secunderabad": { lat: 17.4399, lon: 78.4983 },
+    "uppal": { lat: 17.4023, lon: 78.5602 },
+    /* City Fallbacks */
+    "mumbai": { lat: 19.0760, lon: 72.8777 },
+    "delhi": { lat: 28.6139, lon: 77.2090 },
+    "bengaluru": { lat: 12.9716, lon: 77.5946 },
+    "pune": { lat: 18.5204, lon: 73.8567 },
+    "chennai": { lat: 13.0827, lon: 80.2707 },
+    "hyderabad": { lat: 17.3850, lon: 78.4867 }
 };
 
 /* ---------------- SUBTLE SLATE-GREY WEBGL FLUID SMOKE (#475569 / #94A3B8 on #0B0F19) ---------------- */
@@ -517,16 +559,17 @@ function writeGeoCache(cache) {
 
 async function resolveCoordsForStation(station) {
     const lower = (station.place || '').toLowerCase().trim();
-    for (const key of Object.keys(MUMBAI_COORDS_BY_NAME)) {
-        if (lower.includes(key)) return MUMBAI_COORDS_BY_NAME[key];
+    const cityLower = (station.city || '').toLowerCase().trim();
+    for (const key of Object.keys(INDIA_COORDS_BY_NAME)) {
+        if (lower.includes(key)) return INDIA_COORDS_BY_NAME[key];
     }
 
-    const cacheKey = `${lower}|${(station.city || 'mumbai').toLowerCase().trim()}`;
+    const cacheKey = `${lower}|${cityLower || 'india'}`;
     const cache = readGeoCache();
     if (cache[cacheKey]) return cache[cacheKey];
 
     try {
-        const query = `${station.place || ''} ${station.city || 'Mumbai'}`.trim();
+        const query = `${station.place || ''} ${station.city || 'India'}`.trim();
         const url = `https://geocoding-api.open-meteo.com/v1/search?name=${encodeURIComponent(query)}&count=1&format=json`;
         const res = await fetch(url);
         if (res.ok) {
@@ -541,6 +584,7 @@ async function resolveCoordsForStation(station) {
         }
     } catch (_) {}
 
+    if (INDIA_COORDS_BY_NAME[cityLower]) return INDIA_COORDS_BY_NAME[cityLower];
     return { lat: 19.0760, lon: 72.8777 };
 }
 
@@ -659,6 +703,7 @@ function scrollToSection(sectionId, evt = null) {
     if (evt) evt.preventDefault();
     const el = document.getElementById(sectionId);
     if (!el || el.classList.contains('hidden')) return;
+    if (el.classList.contains('reveal')) el.classList.add('revealed');
     el.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
@@ -671,11 +716,12 @@ function initScrollExperience() {
         progressBar.style.width = `${Math.min(100, Math.max(0, pct))}%`;
     }, { passive: true });
 
+    /* threshold: 0 ensures tall mobile sections (e.g. 30 stacked cards) reveal immediately on entry */
     const revealObs = new IntersectionObserver((entries) => {
         entries.forEach(entry => {
             if (entry.isIntersecting) entry.target.classList.add('revealed');
         });
-    }, { threshold: 0.08 });
+    }, { threshold: 0, rootMargin: '0px 0px -20px 0px' });
     document.querySelectorAll('.reveal').forEach(el => revealObs.observe(el));
 
     const spyObs = new IntersectionObserver((entries) => {
@@ -687,7 +733,7 @@ function initScrollExperience() {
                 });
             }
         });
-    }, { rootMargin: '-28% 0px -56% 0px' });
+    }, { threshold: 0, rootMargin: '-28% 0px -56% 0px' });
 
     document.querySelectorAll('section[id]').forEach(sec => spyObs.observe(sec));
     document.querySelectorAll('.nav-link, .rail-dot').forEach(link => {
@@ -727,11 +773,11 @@ function exportAqiCsv() {
         return;
     }
     downloadCsv(
-        `mumbai-aqi-${todayDDMMYYYY()}.csv`,
+        `india-aqi-${currentCityFilter.toLowerCase()}-${todayDDMMYYYY()}.csv`,
         ['Station ID', 'Locality', 'City', 'PM10', 'PM2.5', 'AQI', 'Status'],
         stationsCache.map(s => [s.id, s.place, s.city, s.pm10, s.pm25, s.aqi, s.status])
     );
-    showToast('Exported Mumbai AQI report to CSV.');
+    showToast(`Exported ${currentCityFilter === 'ALL' ? 'All Cities' : currentCityFilter} AQI report to CSV.`);
 }
 
 function exportAlertsCsv() {
@@ -798,8 +844,15 @@ function renderCityBarChart() {
     if (typeof Chart === 'undefined') return;
     const canvas = document.getElementById('cityBarChart');
     if (!canvas) return;
-    const labels = stationsCache.map(s => s.place);
-    const values = stationsCache.map(s => isNaN(parseInt(s.aqi)) ? 0 : parseInt(s.aqi));
+
+    const isPhone = window.innerWidth < 640;
+    const showCitiesOverview = currentCityFilter === 'ALL' && citySummariesCache.length > 1;
+    const labels = showCitiesOverview
+        ? citySummariesCache.map(c => c.city)
+        : stationsCache.map(s => s.place);
+    const values = showCitiesOverview
+        ? citySummariesCache.map(c => (c.averageAqi == null ? 0 : Math.round(Number(c.averageAqi))))
+        : stationsCache.map(s => isNaN(parseInt(s.aqi)) ? 0 : parseInt(s.aqi));
     const colors = values.map(v => aqiColorHex(v));
 
     if (cityBarChart) cityBarChart.destroy();
@@ -808,11 +861,11 @@ function renderCityBarChart() {
         data: {
             labels,
             datasets: [{
-                label: 'Current CPCB AQI',
+                label: showCitiesOverview ? 'City Average CPCB AQI' : 'Locality CPCB AQI',
                 data: values,
                 backgroundColor: colors,
                 borderRadius: 7,
-                maxBarThickness: 38
+                maxBarThickness: isPhone ? 28 : 42
             }]
         },
         options: {
@@ -821,22 +874,34 @@ function renderCityBarChart() {
             onClick: (_, elements) => {
                 if (elements.length > 0) {
                     const idx = elements[0].index;
-                    inspectStation(stationsCache[idx].id);
+                    if (showCitiesOverview) {
+                        selectCity(citySummariesCache[idx].city);
+                    } else {
+                        inspectStation(stationsCache[idx].id);
+                    }
                 }
             },
             plugins: {
                 legend: { display: false },
                 tooltip: {
                     callbacks: {
-                        afterLabel: () => 'Click bar to inspect locality'
+                        afterLabel: () => showCitiesOverview ? 'Tap bar to view stations in this city' : 'Tap bar to inspect locality'
                     }
                 }
             },
             scales: {
-                x: { ticks: { color: '#cbd5e1', font: { size: 11 } }, grid: { display: false } },
+                x: {
+                    ticks: {
+                        color: '#cbd5e1',
+                        font: { size: isPhone ? 10 : 11 },
+                        maxRotation: isPhone ? 45 : 25,
+                        autoSkip: isPhone
+                    },
+                    grid: { display: false }
+                },
                 y: {
                     beginAtZero: true,
-                    ticks: { color: '#94a3b8' },
+                    ticks: { color: '#94a3b8', font: { size: isPhone ? 10 : 11 } },
                     grid: { color: 'rgba(148,163,184,0.12)' }
                 }
             }
@@ -1065,12 +1130,12 @@ async function loadStationHistory(targetId = null) {
         const tr = document.createElement('tr');
         const aqiDisplay = (r.aqi === null || r.aqi === undefined) ? 'N/A' : escapeHtml(r.aqi);
         tr.innerHTML = `
-            <td><strong>${escapeHtml(r.date)}</strong></td>
-            <td>${Number(r.pm10).toFixed(1)}</td>
-            <td>${Number(r.pm25).toFixed(1)}</td>
-            <td><strong>${aqiDisplay}</strong></td>
-            <td><span class="badge ${categoryClass(r.category)}">${escapeHtml(r.category)}</span></td>
-            <td>${escapeHtml(r.culprit)}</td>
+            <td data-label="Date"><strong>${escapeHtml(r.date)}</strong></td>
+            <td data-label="PM10">${Number(r.pm10).toFixed(1)}</td>
+            <td data-label="PM2.5">${Number(r.pm25).toFixed(1)}</td>
+            <td data-label="AQI"><strong>${aqiDisplay}</strong></td>
+            <td data-label="Category"><span class="badge ${categoryClass(r.category)}">${escapeHtml(r.category)}</span></td>
+            <td data-label="Culprit">${escapeHtml(r.culprit)}</td>
         `;
         tbody.appendChild(tr);
     }
@@ -1086,53 +1151,63 @@ async function loadStationHistory(targetId = null) {
     }
 }
 
+/* Syncs all stations in the active city filter (chunked in groups of 15 for multi-city scale) */
 async function syncAllMumbaiLive() {
     if (!officialSessionToken || stationsCache.length === 0) return;
     const btn = document.getElementById('syncLiveAllBtn');
+    const scopeLabel = currentCityFilter === 'ALL' ? 'All Cities' : currentCityFilter;
     btn.disabled = true;
-    btn.textContent = 'Syncing Live API...';
-    showApiLoader('Syncing Live Mumbai AQI', 'Fetching real-time satellite & sensor data from Open-Meteo...', 20);
+    btn.textContent = `Syncing ${scopeLabel}...`;
+    showApiLoader(`Syncing Live ${scopeLabel} AQI`, 'Fetching real-time satellite & sensor data from Open-Meteo...', 15);
 
     try {
-        const liveMap = await fetchLivePollutants(stationsCache);
+        const chunkSize = 15;
         const dateStr = todayDDMMYYYY();
+        let totalUpdated = 0;
 
-        showApiLoader(
-            `Batch Updating C Backend (${stationsCache.length} stations)`,
-            'Computing CPCB AQI & saving all localities in a single C invocation...',
-            65
-        );
+        for (let start = 0; start < stationsCache.length; start += chunkSize) {
+            const chunk = stationsCache.slice(start, start + chunkSize);
+            const liveMap = await fetchLivePollutants(chunk);
 
-        const payload = { date: dateStr, hours: 24 };
-        let count = 0;
-        for (const s of stationsCache) {
-            const vals = liveMap[s.id];
-            if (!vals) continue;
-            payload['id_' + count] = s.id;
-            for (let j = 0; j < 8; j++) {
-                payload[`p_${count}_${j}`] = vals[j];
+            const pct = Math.round(25 + (Math.min(start + chunkSize, stationsCache.length) / stationsCache.length) * 65);
+            showApiLoader(
+                `Updating C Backend (${Math.min(start + chunkSize, stationsCache.length)}/${stationsCache.length})`,
+                `Computing CPCB AQI & saving ${scopeLabel} stations in C...`,
+                pct
+            );
+
+            const payload = { date: dateStr, hours: 24 };
+            let count = 0;
+            for (const s of chunk) {
+                const vals = liveMap[s.id];
+                if (!vals) continue;
+                payload['id_' + count] = s.id;
+                for (let j = 0; j < 8; j++) {
+                    payload[`p_${count}_${j}`] = vals[j];
+                }
+                count++;
             }
-            count++;
-        }
-        payload.count = count;
+            payload.count = count;
 
-        const out = await apiPost('/api/sync-batch', payload);
-        if (!out || !out.ok) {
-            showToast(out?.error || 'Batch sync failed in C backend.', true);
-            return;
+            const out = await apiPost('/api/sync-batch', payload);
+            if (!out || !out.ok) {
+                showToast(out?.error || 'Batch sync failed in C backend.', true);
+                return;
+            }
+            totalUpdated += (out.updated || 0);
         }
 
         showApiLoader('Refreshing Dashboard...', 'Reloading updated C reports & charts', 96);
         await loadReport();
         await loadDetail();
         await loadStationHistory();
-        showToast(`Synced live Open-Meteo readings for ${out.updated} Mumbai stations in one C batch!`);
+        showToast(`Synced live Open-Meteo readings for ${totalUpdated} stations (${scopeLabel})!`);
     } catch (err) {
         showToast('Could not reach Open-Meteo API. Check internet connection.', true);
     } finally {
         hideApiLoader();
         btn.disabled = false;
-        btn.textContent = 'Sync Live Mumbai AQI (Open-Meteo)';
+        btn.textContent = currentCityFilter === 'ALL' ? 'Sync Live AQI (All Cities)' : `Sync Live AQI (${currentCityFilter})`;
     }
 }
 
@@ -1181,6 +1256,57 @@ async function fillStationFromLiveAPI() {
 }
 
 /* ---------------- CORE REPORT, DETAIL & ALERTS PARSERS ---------------- */
+function selectCity(city) {
+    currentCityFilter = city || 'ALL';
+    const sel = document.getElementById('cityFilter');
+    if (sel) sel.value = currentCityFilter;
+    loadReport().then(() => {
+        if (stationsCache.length > 0) {
+            const firstId = stationsCache[0].id;
+            loadDetail(firstId);
+            loadStationHistory(firstId);
+            loadApiPastHistory();
+        }
+    });
+}
+
+function renderCityPills() {
+    const bar = document.getElementById('cityPillBar');
+    const sel = document.getElementById('cityFilter');
+    if (sel) {
+        const prev = currentCityFilter;
+        sel.innerHTML = '<option value="ALL">All Cities</option>';
+        availableCitiesCache.forEach(c => {
+            const opt = document.createElement('option');
+            opt.value = c;
+            opt.textContent = c;
+            sel.appendChild(opt);
+        });
+        sel.value = availableCitiesCache.includes(prev) ? prev : 'ALL';
+    }
+
+    if (!bar) return;
+    bar.innerHTML = '';
+
+    const totalStations = citySummariesCache.reduce((sum, c) => sum + (c.stationCount || 0), 0);
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.className = 'city-pill' + (currentCityFilter === 'ALL' ? ' active' : '');
+    allBtn.innerHTML = `All Cities <span class="city-pill-badge">${totalStations}</span>`;
+    allBtn.onclick = () => selectCity('ALL');
+    bar.appendChild(allBtn);
+
+    citySummariesCache.forEach(c => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = 'city-pill' + (currentCityFilter.toLowerCase() === c.city.toLowerCase() ? ' active' : '');
+        const avgLabel = c.averageAqi != null ? Math.round(c.averageAqi) : 'N/A';
+        btn.innerHTML = `${escapeHtml(c.city)} <span class="city-pill-badge">AQI ${escapeHtml(avgLabel)}</span>`;
+        btn.onclick = () => selectCity(c.city);
+        bar.appendChild(btn);
+    });
+}
+
 function renderAQITable() {
     const query = (document.getElementById('stationSearch').value || '').toLowerCase();
     const catFilter = document.getElementById('categoryFilter').value;
@@ -1188,7 +1314,7 @@ function renderAQITable() {
     tbody.innerHTML = '';
 
     const filtered = stationsCache.filter(s => {
-        const matchesText = s.place.toLowerCase().includes(query) || s.id.includes(query);
+        const matchesText = s.place.toLowerCase().includes(query) || s.city.toLowerCase().includes(query) || s.id.includes(query);
         const matchesCat = (catFilter === 'ALL') || (s.status.toLowerCase() === catFilter.toLowerCase());
         return matchesText && matchesCat;
     });
@@ -1205,14 +1331,14 @@ function renderAQITable() {
             ? `<button class="btn btn-danger btn-small" onclick="deleteStation('${idSafe}')">Delete</button>`
             : '';
         tr.innerHTML = `
-            <td>${idSafe}</td>
-            <td><strong>${escapeHtml(s.place)}</strong></td>
-            <td>${escapeHtml(s.city)}</td>
-            <td class="${parseFloat(s.pm10) > 100 ? 'diff-over' : ''}">${escapeHtml(s.pm10)}</td>
-            <td class="${parseFloat(s.pm25) > 60 ? 'diff-over' : ''}">${escapeHtml(s.pm25)}</td>
-            <td><strong>${escapeHtml(s.aqi)}</strong></td>
-            <td><span class="badge ${categoryClass(s.status)}">${escapeHtml(s.status)}</span></td>
-            <td>
+            <td data-label="ID">${idSafe}</td>
+            <td data-label="Locality"><strong>${escapeHtml(s.place)}</strong></td>
+            <td data-label="City">${escapeHtml(s.city)}</td>
+            <td data-label="PM10" class="${parseFloat(s.pm10) > 100 ? 'diff-over' : ''}">${escapeHtml(s.pm10)}</td>
+            <td data-label="PM2.5" class="${parseFloat(s.pm25) > 60 ? 'diff-over' : ''}">${escapeHtml(s.pm25)}</td>
+            <td data-label="AQI"><strong>${escapeHtml(s.aqi)}</strong></td>
+            <td data-label="Status"><span class="badge ${categoryClass(s.status)}">${escapeHtml(s.status)}</span></td>
+            <td data-label="Actions" class="action-cell">
                 <button class="btn btn-glass btn-small" onclick="inspectStation('${idSafe}')">Inspect</button>
                 <button class="btn btn-glass btn-small" onclick="viewHistoryFor('${idSafe}')">Trends</button>
                 ${delBtn}
@@ -1223,8 +1349,12 @@ function renderAQITable() {
 }
 
 async function loadReport() {
-    const data = await apiPost('/api/report');
+    const params = currentCityFilter && currentCityFilter !== 'ALL' ? { city: currentCityFilter } : {};
+    const data = await apiPost('/api/report', params);
     const stations = data.stations || [];
+    availableCitiesCache = data.cities || [];
+    citySummariesCache = data.citySummaries || [];
+
     stationsCache = stations.map(s => ({
         id: String(s.id),
         place: s.place,
@@ -1234,6 +1364,23 @@ async function loadReport() {
         aqi: s.aqi === null || s.aqi === undefined ? 'N/A' : String(s.aqi),
         status: s.status
     }));
+
+    const scopeLabel = currentCityFilter === 'ALL' ? 'All Cities' : currentCityFilter;
+    const gaugeLabel = document.getElementById('heroGaugeLabel');
+    if (gaugeLabel) gaugeLabel.textContent = `${scopeLabel} Average AQI`;
+    const chartTitle = document.getElementById('cityChartTitle');
+    const chartHint = document.getElementById('cityChartHint');
+    if (chartTitle && chartHint) {
+        if (currentCityFilter === 'ALL' && citySummariesCache.length > 1) {
+            chartTitle.textContent = 'Indian Cities Average AQI Comparison';
+            chartHint.textContent = 'Tap a city bar to drill down into its localities';
+        } else {
+            chartTitle.textContent = `${scopeLabel} Localities AQI Comparison`;
+            chartHint.textContent = 'Tap a station bar to inspect its safe limits & health plan';
+        }
+    }
+    const syncBtn = document.getElementById('syncLiveAllBtn');
+    if (syncBtn) syncBtn.textContent = `Sync Live AQI (${scopeLabel})`;
 
     if (data.cityAverage !== null && data.cityAverage !== undefined) {
         const avg = Number(data.cityAverage);
@@ -1265,6 +1412,7 @@ async function loadReport() {
     }
 
     document.getElementById('kpiStationCount').textContent = stationsCache.length;
+    renderCityPills();
     renderAQITable();
     renderCityBarChart();
     populateStationDropdowns();
@@ -1359,12 +1507,12 @@ async function loadDetail(targetId = null, fillEditForm = false) {
 
         const tr = document.createElement('tr');
         tr.innerHTML = `
-            <td><strong>${escapeHtml(p.name)}</strong></td>
-            <td>${hasVal ? val.toFixed(2) : 'N/A'}</td>
-            <td>${lim.toFixed(1)}</td>
-            <td><div class="bar-track"><div class="bar-fill ${barCls}" style="width:${barPct}%"></div></div></td>
-            <td class="${diffCls}">${escapeHtml(diffStr)}</td>
-            <td><strong>${p.subIndex === null || p.subIndex === undefined ? 'N/A' : escapeHtml(p.subIndex)}</strong></td>
+            <td data-label="Pollutant"><strong>${escapeHtml(p.name)}</strong></td>
+            <td data-label="Reading">${hasVal ? val.toFixed(2) : 'N/A'}</td>
+            <td data-label="Safe Lim">${lim.toFixed(1)}</td>
+            <td data-label="Load"><div class="bar-track"><div class="bar-fill ${barCls}" style="width:${barPct}%"></div></div></td>
+            <td data-label="Diff (+/-)" class="${diffCls}">${escapeHtml(diffStr)}</td>
+            <td data-label="Sub-Idx"><strong>${p.subIndex === null || p.subIndex === undefined ? 'N/A' : escapeHtml(p.subIndex)}</strong></td>
         `;
         document.getElementById('detailTableBody').appendChild(tr);
     }
@@ -1398,12 +1546,12 @@ async function loadAlerts() {
         const isViol = a.status === 'VIOLATION';
         const tr = document.createElement('tr');
         tr.innerHTML = `
-            <td>${escapeHtml(a.industryId)}</td>
-            <td><strong>${escapeHtml(a.name)}</strong></td>
-            <td>${escapeHtml(a.date)}</td>
-            <td><span class="badge ${isViol ? 'cat-verypoor' : 'cat-good'}">${escapeHtml(a.status)}</span></td>
-            <td class="${isViol ? 'diff-over' : 'diff-safe'}">${isViol ? '+' + Number(a.excess).toFixed(2) : '0.00'}</td>
-            <td><strong>₹${Number(a.penalty).toFixed(2)}</strong></td>
+            <td data-label="ID">${escapeHtml(a.industryId)}</td>
+            <td data-label="Industry"><strong>${escapeHtml(a.name)}</strong></td>
+            <td data-label="Audit Date">${escapeHtml(a.date)}</td>
+            <td data-label="Status"><span class="badge ${isViol ? 'cat-verypoor' : 'cat-good'}">${escapeHtml(a.status)}</span></td>
+            <td data-label="Excess" class="${isViol ? 'diff-over' : 'diff-safe'}">${isViol ? '+' + Number(a.excess).toFixed(2) : '0.00'}</td>
+            <td data-label="Penalty"><strong>₹${Number(a.penalty).toFixed(2)}</strong></td>
         `;
         tbody.appendChild(tr);
     }
@@ -1464,9 +1612,14 @@ async function deleteStation(id) {
     } else {
         showToast(`Deleted station ${label} (${out.removedHistory || 0} AQI records removed).`);
         await loadReport();
+        if (stationsCache.length === 0 && currentCityFilter !== 'ALL') {
+            currentCityFilter = 'ALL';
+            await loadReport();
+        }
         if (stationsCache.length > 0) {
             await loadDetail(stationsCache[0].id);
             await loadStationHistory(stationsCache[0].id);
+            loadApiPastHistory();
         }
     }
 }
@@ -1505,8 +1658,38 @@ function setOfficialMode(enabled) {
     if (!enabled) scrollToSection('homeTab');
 }
 
+/* Responsive Mobile/Tablet Hamburger Navigation Drawer */
+function initMobileNav() {
+    const toggleBtn = document.getElementById('navToggleBtn');
+    const navLinks = document.getElementById('topNavLinks');
+    if (!toggleBtn || !navLinks) return;
+
+    const closeDrawer = () => {
+        navLinks.classList.remove('open');
+        toggleBtn.setAttribute('aria-expanded', 'false');
+    };
+
+    toggleBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const isOpen = navLinks.classList.toggle('open');
+        toggleBtn.setAttribute('aria-expanded', isOpen ? 'true' : 'false');
+    });
+
+    navLinks.querySelectorAll('.nav-link').forEach(link => {
+        link.addEventListener('click', closeDrawer);
+    });
+
+    document.addEventListener('click', (e) => {
+        if (navLinks.classList.contains('open') && !navLinks.contains(e.target) && e.target !== toggleBtn) {
+            closeDrawer();
+        }
+    });
+}
+
 /* ---------------- EVENT WIRING ---------------- */
 function bindDashboardEvents() {
+    const cityFilterEl = document.getElementById('cityFilter');
+    if (cityFilterEl) cityFilterEl.addEventListener('change', e => selectCity(e.target.value));
     document.getElementById('stationSearch').addEventListener('input', renderAQITable);
     document.getElementById('categoryFilter').addEventListener('change', renderAQITable);
     document.getElementById('aqiStationSelect').addEventListener('change', e => loadDetail(e.target.value, true));
@@ -1593,9 +1776,9 @@ function bindDashboardEvents() {
         });
         if (!out || !out.ok) showToast(out?.error || 'Could not add station.', true);
         else {
-            showToast('New Mumbai station saved in STATIONS.DAT!');
+            showToast('New station saved in STATIONS.DAT!');
             e.target.reset();
-            document.getElementById('stCity').value = 'Mumbai';
+            document.getElementById('stCity').value = currentCityFilter !== 'ALL' ? currentCityFilter : 'Mumbai';
             await loadReport();
         }
     });
@@ -1654,6 +1837,7 @@ function bindDashboardEvents() {
 
 window.addEventListener('DOMContentLoaded', async () => {
     initFluidSmoke();
+    initMobileNav();
     if (!document.getElementById('aqiTableBody')) return;
 
     initScrollExperience();
