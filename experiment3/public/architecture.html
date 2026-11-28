@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Tech Stack &amp; System Architecture — Mumbai AQI Auditor</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%232563eb'/><text x='50%' y='56%' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold' font-size='22'>AQI</text></svg>">
     <link rel="stylesheet" href="style.css">
 </head>
 <body>
@@ -56,13 +57,13 @@
                 <div class="pipe-node">
                     <span class="pipe-step">TIER 3 &bull; BRIDGE SERVER</span>
                     <h4>Java 21 <code>HttpServer</code></h4>
-                    <p>Serves static pages on port <code>8080</code> and executes <code>aqi_system.exe</code> via <code>ProcessBuilder</code>, piping menu inputs over stdin/stdout.</p>
+                    <p>Serves <code>public/</code> on <code>PORT</code>, manages <code>HttpOnly</code> official sessions, exposes <code>/health</code>, and invokes <code>aqi_system --json</code> via <code>ProcessBuilder</code>.</p>
                 </div>
                 <div class="pipe-arrow">&rarr;</div>
                 <div class="pipe-node">
                     <span class="pipe-step">TIER 4 &bull; CORE ENGINE</span>
                     <h4>Compiled C + <code>.DAT</code> Files</h4>
-                    <p>Runs 6-band CPCB linear interpolation, enforces validity rules, audits factory violations, and persists structs to 4 binary files.</p>
+                    <p>Runs 6-band CPCB linear interpolation, strict numeric checks, batch updates, factory audits, and persists structs to <code>DATA_DIR</code> binary files.</p>
                 </div>
             </div>
         </section>
@@ -87,7 +88,7 @@
                 <div class="glass-card card-pad stack-card">
                     <span class="stack-badge">MIDDLEWARE BRIDGE</span>
                     <h3>Java 21 — <code>Server.java</code></h3>
-                    <p>Uses JDK's built-in <code>com.sun.net.httpserver.HttpServer</code> with zero third-party frameworks. Translates browser HTTP POST requests into synchronized <code>aqi_system.exe</code> invocations and batches all 10 live station syncs in a single process run.</p>
+                    <p>Uses JDK's built-in <code>com.sun.net.httpserver.HttpServer</code> with zero third-party frameworks. Enforces <code>POST</code> + session auth on mutations, serves <code>public/</code> safely, and invokes <code>aqi_system --json</code> via <code>argv</code>.</p>
                 </div>
                 <div class="glass-card card-pad stack-card">
                     <span class="stack-badge">FRONTEND &amp; VISUALS</span>
@@ -102,7 +103,7 @@
                 <div class="glass-card card-pad stack-card">
                     <span class="stack-badge">GOVERNANCE DESIGN</span>
                     <h3>Tamper-Resistant Role Separation</h3>
-                    <p>Public ambient AQI stations are auto-synced directly from live atmospheric telemetry so officials cannot fabricate public AQI figures. Official Mode (<code>AIR2026</code>) focuses strictly on factory registration and emission violation audits.</p>
+                    <p>Public ambient AQI stations can be synced directly from live atmospheric telemetry. Official Mode uses <code>OFFICIAL_PASSWORD</code> verified in C and issues an <code>HttpOnly</code> session token for station/industry management and emission violation audits.</p>
                 </div>
             </div>
         </section>
@@ -156,32 +157,37 @@
             <div class="card-header">
                 <div>
                     <span class="section-tag">04 / LIVE C BACKEND VERIFICATION</span>
-                    <h3>Interactive <code>aqi_system.exe</code> stdout Inspector</h3>
-                    <p class="hint">Click any button below to execute your compiled C binary live through <code>Server.java</code> and inspect its raw terminal output.</p>
+                    <h3>Interactive <code>aqi_system --json</code> Inspector</h3>
+                    <p class="hint">Click any button below to execute your compiled C binary live through <code>Server.java</code> and inspect its JSON output.</p>
                 </div>
                 <div class="inline-form">
-                    <button class="btn btn-primary btn-sm" onclick="testC('/api/report')">Run viewAQIReport()</button>
-                    <button class="btn btn-glass btn-sm" onclick="testC('/api/history', {id:'101'})">Run viewStationHistory(101)</button>
-                    <button class="btn btn-glass btn-sm" onclick="testC('/api/alerts')">Run viewAuditAlerts()</button>
+                    <button class="btn btn-primary btn-sm" onclick="testC('/api/report')">Run --json report</button>
+                    <button class="btn btn-glass btn-sm" onclick="testC('/api/history', {id:'101'})">Run --json history 101</button>
+                    <button class="btn btn-glass btn-sm" onclick="testC('/api/alerts')">Run --json alerts</button>
                 </div>
             </div>
-            <pre id="archConsole">Click a button above to run a live command against aqi_system.exe...</pre>
+            <pre id="archConsole">Click a button above to run a live command against aqi_system...</pre>
         </section>
     </main>
 
     <script>
         async function testC(endpoint, params = {}) {
             const box = document.getElementById('archConsole');
-            box.textContent = 'Executing aqi_system.exe via Java bridge...';
+            box.textContent = 'Executing aqi_system --json via Java bridge...';
             try {
                 const res = await fetch(endpoint, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                     body: new URLSearchParams(params).toString()
                 });
-                box.textContent = await res.text();
+                const raw = await res.text();
+                try {
+                    box.textContent = JSON.stringify(JSON.parse(raw), null, 2);
+                } catch (_) {
+                    box.textContent = raw;
+                }
             } catch (e) {
-                box.textContent = 'Error contacting Server.java on port 8080.';
+                box.textContent = 'Error contacting Server.java.';
             }
         }
         window.addEventListener('DOMContentLoaded', () => testC('/api/report'));

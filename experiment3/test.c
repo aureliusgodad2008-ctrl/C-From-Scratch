@@ -1,41 +1,171 @@
 /*
     Title   : Municipal Air Quality Index (AQI) & Industrial Emission Auditor (v2)
-    Files   : STATIONS.DAT, AQI_DATA.DAT, INDUSTRY.DAT, AUDIT.DAT
+    Purpose : Core C backend engine for Mumbai AQI calculation, health advisories,
+              historical trend tracking, and factory emission violation auditing.
+    Storage : Binary flat files (.DAT) storing C structs directly on disk:
+              - STATIONS.DAT : Registered monitoring locations (AirStation)
+              - AQI_DATA.DAT : Daily pollutant readings & AQI scores (AQIRecord)
+              - INDUSTRY.DAT : Registered factories & safe emission limits (IndustryUnit)
+              - AUDIT.DAT    : Factory inspection logs & penalties (AuditRecord)
+    Modes   : 1) Interactive Terminal Menu (run with no arguments: ./aqi_system)
+              2) JSON API Mode for Server.java (run: ./aqi_system --json <cmd> ...)
+              3) Self-Test Mode (run: ./aqi_system --test)
 */
 
+/* Standard C Library Headers:
+   - <errno.h>  : Checks error codes (like ERANGE) when converting strings to numbers.
+   - <limits.h> : Gives min/max limits of integers (INT_MIN, INT_MAX) to prevent overflow.
+   - <math.h>   : Provides isnan() and isinf() to reject invalid floating-point values.
+   - <stdio.h>  : Input/Output & File functions (printf, scanf, fopen, fread, fwrite, fseek).
+   - <stdlib.h> : Environment variables (getenv), string-to-number (strtol, strtod).
+   - <string.h> : String helpers (strcpy, strncpy, strcmp, strlen, memset). */
+#include <errno.h>
+#include <limits.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
+/* Fallback password if the OFFICIAL_PASSWORD environment variable is not set */
 #define DEFAULT_OFFICIAL_PASSWORD "AIR2026"
-#define MAX_RECORDS 500
 
+/* Default filenames for our 4 binary database files */
 #define STATION_FILE  "STATIONS.DAT"
 #define AQI_FILE      "AQI_DATA.DAT"
 #define INDUSTRY_FILE "INDUSTRY.DAT"
 #define AUDIT_FILE    "AUDIT.DAT"
 
+/*
+   openDataFile():
+   Opens one of our .DAT files in the requested mode:
+     "rb"  = Read Binary (must already exist)
+     "wb"  = Write Binary (creates new file or erases existing one)
+     "ab"  = Append Binary (adds new structs to the end of the file)
+     "r+b" = Read + Update Binary in-place (modifies existing bytes without erasing)
+   If the DATA_DIR environment variable is set (e.g. "/app/data" in Docker or a temp
+   folder during testing), it opens "<DATA_DIR>/<fileName>" instead of current folder.
+*/
+/* Builds the full file path (inside DATA_DIR if set, or current directory otherwise) */
+static void buildDataPath(const char *fileName, char *buf, size_t size) {
+    const char *dir = getenv("DATA_DIR"); /* Read folder path from OS environment */
+    if (dir != NULL && dir[0] != '\0') {
+        size_t len = strlen(dir);
+        /* Avoid adding a duplicate '/' if DATA_DIR already ends with '/' or '\' */
+        if (dir[len - 1] == '/' || dir[len - 1] == '\\') {
+            snprintf(buf, size, "%s%s", dir, fileName);
+        } else {
+            snprintf(buf, size, "%s/%s", dir, fileName);
+        }
+    } else {
+        snprintf(buf, size, "%s", fileName);
+    }
+}
+
+static FILE* openDataFile(const char *fileName, const char *mode) {
+    char path[512];
+    buildDataPath(fileName, path, sizeof(path));
+    return fopen(path, mode);
+}
+
+/*
+   parseStrictInt():
+   Safely converts text (like "101") into an integer.
+   Unlike atoi() (which silently turns "abc" into 0), strtol() lets us verify that:
+     1) The string is not empty
+     2) Every single character was a valid digit (*end == '\0')
+     3) The number fits inside a standard C int (INT_MIN .. INT_MAX)
+   Returns 1 on success (storing result in *out), or 0 if invalid.
+*/
+static int parseStrictInt(const char *s, int *out) {
+    char *end = NULL;
+    long val;
+    if (s == NULL || s[0] == '\0') return 0;
+    errno = 0;
+    val = strtol(s, &end, 10); /* Base-10 conversion */
+    if (errno == ERANGE || end == s || *end != '\0') return 0;
+    if (val < INT_MIN || val > INT_MAX) return 0;
+    *out = (int)val;
+    return 1;
+}
+
+/*
+   parseStrictFloat():
+   Safely converts text (like "62.5") into a float.
+   Rejects non-numeric text (like "1.5x") as well as NaN/Infinity.
+   Returns 1 on success (storing result in *out), or 0 if invalid.
+*/
+static int parseStrictFloat(const char *s, float *out) {
+    char *end = NULL;
+    double val;
+    if (s == NULL || s[0] == '\0') return 0;
+    errno = 0;
+    val = strtod(s, &end);
+    if (errno == ERANGE || end == s || *end != '\0') return 0;
+    if (isnan(val) || isinf(val)) return 0;
+    *out = (float)val;
+    return 1;
+}
+
+/*
+   readIntPrompt() / readFloatPrompt():
+   Safe interactive terminal input helpers.
+   When scanf() fails because the user typed letters (like "abc"), the invalid characters
+   normally stay stuck in stdin, causing an infinite loop. These helpers drain the bad
+   line with getchar() and ask again (or return fallback on EOF).
+*/
+static int readIntPrompt(const char *prompt, int eofFallback) {
+    int val;
+    for (;;) {
+        int rc;
+        if (prompt != NULL) printf("%s", prompt);
+        rc = scanf("%d", &val);
+        if (rc == 1) return val;
+        if (rc == EOF) return eofFallback;
+        int ch;
+        while ((ch = getchar()) != '\n' && ch != EOF) {}
+        printf("Invalid integer. Please try again.\n");
+    }
+}
+
+static float readFloatPrompt(const char *prompt, float eofFallback) {
+    float val;
+    for (;;) {
+        int rc;
+        if (prompt != NULL) printf("%s", prompt);
+        rc = scanf("%f", &val);
+        if (rc == 1) return val;
+        if (rc == EOF) return eofFallback;
+        int ch;
+        while ((ch = getchar()) != '\n' && ch != EOF) {}
+        printf("Invalid number. Please try again.\n");
+    }
+}
+
 /* ---------------- GLOBAL 1D & 2D LOOKUP ARRAYS (MODULE 4) ---------------- */
+/* Index order [0..7] is shared across pollutantNames, safeLimits, and concentration tables */
 
 char pollutantNames[8][10] = {
     "PM10", "PM2.5", "NO2", "O3", "CO", "SO2", "NH3", "Pb"
 };
 
+/* Human-readable CPCB measurement range shown in CLI detail tables */
 char pollutantRanges[8][12] = {
     "0-430+", "0-250+", "0-400+", "0-748+",
     "0-34+",  "0-1600+", "0-1800+", "0-3.5+"
 };
 
-/* CPCB 24-hr/8-hr safe limits */
+/* Official CPCB 24-hr/8-hr safe threshold for each of the 8 pollutants (CO is in mg/m3, others ug/m3) */
 float safeLimits[8] = {
     100.0, 60.0, 80.0, 100.0, 2.0, 80.0, 400.0, 1.0
 };
 
+/* Subset of 5 pollutants tracked during factory/industrial emission audits */
 char indPollutants[5][10] = {
     "PM10", "PM2.5", "SO2", "NO2", "CO"
 };
 
-/* Upgraded 6-Band CPCB Breakpoints (Good -> Satisfactory -> Moderate -> Poor -> Very Poor -> Severe) */
+/* 2D Lookup Table: Lower concentration boundary for each pollutant [8] across the 6 AQI bands [6]
+   Band 0=Good(0-50), 1=Satisfactory(51-100), 2=Moderate(101-200), 3=Poor(201-300), 4=Very Poor(301-400), 5=Severe(401-500) */
 float concentrationLow[8][6] = {
     {0.0, 51.0, 101.0, 251.0, 351.0, 431.0},   /* PM10 */
     {0.0, 31.0, 61.0,  91.0,  121.0, 251.0},   /* PM2.5 */
@@ -47,6 +177,7 @@ float concentrationLow[8][6] = {
     {0.0, 0.6,  1.1,   2.1,   3.1,   3.6}      /* Pb */
 };
 
+/* 2D Lookup Table: Upper concentration boundary for each pollutant [8] across the 6 AQI bands [6] */
 float concentrationHigh[8][6] = {
     {50.0,  100.0, 250.0, 350.0,  430.0,  550.0},  /* PM10 */
     {30.0,  60.0,  90.0,  120.0,  250.0,  380.0},  /* PM2.5 */
@@ -58,45 +189,52 @@ float concentrationHigh[8][6] = {
     {0.5,   1.0,   2.0,   3.0,    3.5,    5.0}     /* Pb */
 };
 
+/* Corresponding AQI output ranges [I_lo, I_hi] for each of the 6 CPCB bands */
 int aqiLow[6]  = {0,  51,  101, 201, 301, 401};
 int aqiHigh[6] = {50, 100, 200, 300, 400, 500};
 
 /* ---------------- CUSTOM STRUCTURES (MODULE 4) ---------------- */
+/* Each struct represents one fixed-size record stored directly in a binary .DAT file */
 
+/* Represents one air monitoring station (stored in STATIONS.DAT) */
 typedef struct {
     int stationID;
     char stationName[30];
     char city[25];
 } AirStation;
 
+/* Represents one AQI snapshot for a station on a date (stored in AQI_DATA.DAT) */
 typedef struct {
     int stationID;
     char date[12];
-    float pollutants[8];
-    int dataHours;
-    int subIndex[8];
-    int aqi;
-    char responsible[10];
+    float pollutants[8]; /* Raw sensor readings (-1 means sensor offline/unavailable) */
+    int dataHours;       /* Hours of valid sensor data out of 24 (CPCB needs >= 16) */
+    int subIndex[8];     /* Individual CPCB sub-index computed for each pollutant */
+    int aqi;             /* Final AQI = maximum of all sub-indices (-1 if insufficient data) */
+    char responsible[10];/* Culprit pollutant name that produced the highest sub-index */
 } AQIRecord;
 
+/* Represents a registered factory/industry and its allowed limits (stored in INDUSTRY.DAT) */
 typedef struct {
     int industryID;
     char industryName[30];
     char zone[25];
-    float limits[5];
-    float penaltyRate;
+    float limits[5];     /* Max allowed levels for [PM10, PM2.5, SO2, NO2, CO] */
+    float penaltyRate;   /* Fine in INR per unit above limit */
 } IndustryUnit;
 
+/* Represents a single factory inspection/audit result (stored in AUDIT.DAT) */
 typedef struct {
     int industryID;
     char date[12];
-    float measured[5];
-    int violation;
-    float totalExcess;
-    float simulatedPenalty;
+    float measured[5];     /* Measured emissions for [PM10, PM2.5, SO2, NO2, CO] */
+    int violation;         /* 1 = exceeded limits, 0 = within limits (CLEAR) */
+    float totalExcess;     /* Sum of excess units above permissible limits */
+    float simulatedPenalty;/* totalExcess * industry.penaltyRate */
 } AuditRecord;
 
 /* ---------------- FUNCTION PROTOTYPES (MODULE 3) ---------------- */
+/* Forward declarations tell the C compiler about function signatures before they are defined below */
 
 void loadSampleData();
 int subIndexForPollutant(int p, float val);
@@ -124,9 +262,15 @@ void officialMenu();
 void publicMenu();
 
 /* ---------------- PRE-LOADED MUMBAI DATA WITH 3-DAY HISTORY ---------------- */
-
+/*
+   loadSampleData():
+   Checks if STATIONS.DAT already exists. If it does, we do nothing so user-edited
+   records are preserved. If this is the very first run (files don't exist yet),
+   it creates and populates all 4 .DAT files with 10 Mumbai stations, 30 AQI
+   records (3 days x 10 stations), 3 sample industries, and 3 sample audits.
+*/
 void loadSampleData() {
-    FILE *fp = fopen(STATION_FILE, "rb");
+    FILE *fp = openDataFile(STATION_FILE, "rb");
     if (fp != NULL) {
         fclose(fp);
         return; /* Already initialized; preserve saved & edited records */
@@ -160,16 +304,19 @@ void loadSampleData() {
         {184.0, 77.0, 58.0, 62.0, 1.6, 26.0, 40.0, 0.5}  /* Deonar */
     };
 
+    /* 3-day multiplier so sample data shows an improving/changing trend in history */
     char sampleDates[3][12] = {"22-11-2026", "23-11-2026", "24-11-2026"};
     float dayScale[3] = {1.12, 1.05, 1.00};
 
-    fp = fopen(STATION_FILE, "wb");
+    /* Write all 10 AirStation structs in one binary write */
+    fp = openDataFile(STATION_FILE, "wb");
     if (fp != NULL) {
         fwrite(sampleStations, sizeof(AirStation), 10, fp);
         fclose(fp);
     }
 
-    fp = fopen(AQI_FILE, "wb");
+    /* Generate 3 days x 10 stations = 30 AQIRecord entries and write to AQI_DATA.DAT */
+    fp = openDataFile(AQI_FILE, "wb");
     if (fp != NULL) {
         for (d = 0; d < 3; d++) {
             for (i = 0; i < 10; i++) {
@@ -180,7 +327,7 @@ void loadSampleData() {
                 for (j = 0; j < 8; j++) {
                     r.pollutants[j] = baseReadings[i][j] * dayScale[d];
                 }
-                calculateAQI(&r);
+                calculateAQI(&r); /* Compute sub-indices & final AQI before saving */
                 fwrite(&r, sizeof(AQIRecord), 1, fp);
             }
         }
@@ -193,19 +340,19 @@ void loadSampleData() {
         {203, "Deonar Chemical Plant", "Deonar Zone",  {100.0, 60.0, 80.0, 80.0, 2.0}, 600.0}
     };
 
-    fp = fopen(INDUSTRY_FILE, "wb");
+    fp = openDataFile(INDUSTRY_FILE, "wb");
     if (fp != NULL) {
         fwrite(sampleInd, sizeof(IndustryUnit), 3, fp);
         fclose(fp);
     }
 
     float sampleAudits[3][5] = {
-        {90.0,  52.0, 65.0, 60.0, 1.5},
-        {135.0, 72.0, 85.0, 70.0, 1.8},
-        {160.0, 85.0, 95.0, 88.0, 2.5}
+        {90.0,  52.0, 65.0, 60.0, 1.5}, /* Clear */
+        {135.0, 72.0, 85.0, 70.0, 1.8}, /* Violation */
+        {160.0, 85.0, 95.0, 88.0, 2.5}  /* Violation */
     };
 
-    fp = fopen(AUDIT_FILE, "wb");
+    fp = openDataFile(AUDIT_FILE, "wb");
     if (fp != NULL) {
         for (i = 0; i < 3; i++) {
             AuditRecord a;
@@ -229,29 +376,47 @@ void loadSampleData() {
 
 /* ---------------- UPGRADED AQI & HEALTH RISK ENGINE ---------------- */
 
+/*
+   subIndexForPollutant(p, val):
+   Converts raw pollutant concentration 'val' for pollutant index 'p' (0..7)
+   into an Indian CPCB Sub-Index (0..500) using linear interpolation:
+     SubIndex = ((I_hi - I_lo) / (B_hi - B_lo)) * (val - B_lo) + I_lo
+   Returns -1 if the sensor value is negative (offline/missing).
+*/
 int subIndexForPollutant(int p, float val) {
     int i;
     float result;
 
     if (val < 0.0)
-        return -1;
+        return -1; /* -1 means sensor offline */
 
     /* Continuous 6-band linear interpolation up to AQI 500 */
     for (i = 0; i < 6; i++) {
         if (val <= concentrationHigh[p][i]) {
+            /* Clamp values sitting in the decimal gap between bands (e.g., 50.4 between 50 and 51) */
             if (val < concentrationLow[p][i])
                 val = concentrationLow[p][i];
             result = ((float)(aqiHigh[i] - aqiLow[i]) /
                      (concentrationHigh[p][i] - concentrationLow[p][i])) *
                      (val - concentrationLow[p][i]) + aqiLow[i];
-            return (int)(result + 0.5);
+            return (int)(result + 0.5); /* +0.5 rounds to nearest integer */
         }
     }
 
-    /* Above upper Severe threshold caps at 500 */
+    /* Concentrations above the highest Severe threshold cap at 500 */
     return 500;
 }
 
+/*
+   calculateAQI(AQIRecord *r):
+   Takes a pointer to an AQIRecord ('*' means pointer, '->' accesses struct fields through it)
+   so it can modify subIndex[], aqi, and responsible directly inside the caller's struct.
+   Per official CPCB rules:
+     1) At least 3 pollutants must have valid readings
+     2) At least one particulate pollutant (PM10 [0] or PM2.5 [1]) must be present
+     3) At least 16 hours of sensor data must be available
+   If valid, Final AQI = the highest (worst) sub-index among all pollutants.
+*/
 void calculateAQI(AQIRecord *r) {
     int i, count = 0, hasPM = 0, maxAQI = -1, maxIndex = -1;
 
@@ -260,7 +425,7 @@ void calculateAQI(AQIRecord *r) {
 
         if (r->subIndex[i] >= 0) {
             count++;
-            if (i == 0 || i == 1)
+            if (i == 0 || i == 1) /* 0 = PM10, 1 = PM2.5 */
                 hasPM = 1;
 
             if (r->subIndex[i] > maxAQI) {
@@ -280,6 +445,7 @@ void calculateAQI(AQIRecord *r) {
     }
 }
 
+/* Maps numeric AQI (0..500) to the 6 official CPCB category labels */
 const char* getCategory(int aqi) {
     if (aqi < 0)    return "Insufficient";
     if (aqi <= 50)  return "Good";
@@ -290,6 +456,7 @@ const char* getCategory(int aqi) {
     return "Severe";
 }
 
+/* Maps numeric AQI to a 1..6 severity score (0 if insufficient) */
 int getRiskTier(int aqi) {
     if (aqi < 0)    return 0;
     if (aqi <= 50)  return 1;
@@ -300,6 +467,7 @@ int getRiskTier(int aqi) {
     return 6;
 }
 
+/* Returns a human-readable health recommendation based on the AQI score */
 const char* getHealthAdvisory(int aqi) {
     if (aqi < 0)    return "Insufficient sensor readings; verify local monitoring status.";
     if (aqi <= 50)  return "Clean air. Ideal for outdoor exercise and natural home ventilation.";
@@ -311,12 +479,15 @@ const char* getHealthAdvisory(int aqi) {
 }
 
 /* ---------------- BINARY FILE SEARCH HELPERS ---------------- */
+/* These helpers scan .DAT files sequentially one struct at a time using fread() */
 
+/* Searches STATIONS.DAT for 'id'. Copies into *res and returns 1 if found, else 0. */
 int getStation(int id, AirStation *res) {
-    FILE *fp = fopen(STATION_FILE, "rb");
+    FILE *fp = openDataFile(STATION_FILE, "rb");
     AirStation s;
     if (fp == NULL) return 0;
 
+    /* fread() returns 1 each time a full AirStation struct is read from disk */
     while (fread(&s, sizeof(AirStation), 1, fp) == 1) {
         if (s.stationID == id) {
             *res = s;
@@ -328,8 +499,9 @@ int getStation(int id, AirStation *res) {
     return 0;
 }
 
+/* Searches INDUSTRY.DAT for 'id'. Copies into *res and returns 1 if found, else 0. */
 int getIndustry(int id, IndustryUnit *res) {
-    FILE *fp = fopen(INDUSTRY_FILE, "rb");
+    FILE *fp = openDataFile(INDUSTRY_FILE, "rb");
     IndustryUnit u;
     if (fp == NULL) return 0;
 
@@ -344,8 +516,10 @@ int getIndustry(int id, IndustryUnit *res) {
     return 0;
 }
 
+/* Scans AQI_DATA.DAT from start to finish; because newer records are appended at the
+   end, the last match found is the latest reading for station 'id'. */
 int getLatestAQI(int id, AQIRecord *res) {
-    FILE *fp = fopen(AQI_FILE, "rb");
+    FILE *fp = openDataFile(AQI_FILE, "rb");
     AQIRecord r;
     int found = 0;
     if (fp == NULL) return 0;
@@ -360,8 +534,9 @@ int getLatestAQI(int id, AQIRecord *res) {
     return found;
 }
 
+/* Prints [ID:Name] pairs for all registered stations (used as prompts in terminal mode) */
 void listStationIDs() {
-    FILE *fp = fopen(STATION_FILE, "rb");
+    FILE *fp = openDataFile(STATION_FILE, "rb");
     AirStation s;
     int count = 0;
     if (fp == NULL) return;
@@ -376,8 +551,9 @@ void listStationIDs() {
     fclose(fp);
 }
 
+/* Prints [ID:Name] pairs for all registered industries (used as prompts in terminal mode) */
 void listIndustryIDs() {
-    FILE *fp = fopen(INDUSTRY_FILE, "rb");
+    FILE *fp = openDataFile(INDUSTRY_FILE, "rb");
     IndustryUnit u;
     if (fp == NULL) return;
 
@@ -391,26 +567,31 @@ void listIndustryIDs() {
 
 /* ---------------- STATION & AQI OPERATIONS ---------------- */
 
+/* Interactive CLI function: prompts user for a new station and appends it to STATIONS.DAT */
 void addStation() {
     AirStation s, temp;
     FILE *fp;
 
     printf("\n--- REGISTER AIR STATION ---\n");
     listStationIDs();
-    printf("New Station ID: ");
-    scanf("%d", &s.stationID);
+    s.stationID = readIntPrompt("New Station ID: ", -1);
+    if (s.stationID <= 0) {
+        printf("Error: Station ID must be positive.\n");
+        return;
+    }
 
     if (getStation(s.stationID, &temp)) {
         printf("Error: Station ID already exists.\n");
         return;
     }
 
+    /* " %29[^\n]" skips leading whitespace/newline and reads up to 29 chars until Enter */
     printf("Station / Area Name: ");
-    scanf(" %[^\n]", s.stationName);
+    scanf(" %29[^\n]", s.stationName);
     printf("City: ");
-    scanf(" %[^\n]", s.city);
+    scanf(" %24[^\n]", s.city);
 
-    fp = fopen(STATION_FILE, "ab");
+    fp = openDataFile(STATION_FILE, "ab");
     if (fp == NULL) {
         printf("Error opening station file.\n");
         return;
@@ -421,16 +602,251 @@ void addStation() {
     printf("Station registered successfully.\n");
 }
 
+/*
+   filterBinaryRecords():
+   Safely deletes all records matching targetId from a binary .DAT file by copying
+   all remaining records to a temporary .TMP file and atomically replacing the original.
+   Note: Every struct (AirStation, AQIRecord, IndustryUnit, AuditRecord) stores its
+   ID integer as its very first field (offset 0).
+*/
+static int filterBinaryRecords(const char *fileName, size_t recSize, int targetId, int *removedCount) {
+    char origPath[512], tmpPath[520];
+    char buf[512];
+    FILE *src, *dst;
+    int removed = 0;
+
+    if (recSize > sizeof(buf)) return 0;
+    buildDataPath(fileName, origPath, sizeof(origPath));
+    snprintf(tmpPath, sizeof(tmpPath), "%s.TMP", origPath);
+
+    src = fopen(origPath, "rb");
+    if (src == NULL) {
+        if (removedCount != NULL) *removedCount = 0;
+        return 1; /* File does not exist yet; nothing to remove */
+    }
+
+    dst = fopen(tmpPath, "wb");
+    if (dst == NULL) {
+        fclose(src);
+        return 0;
+    }
+
+    while (fread(buf, recSize, 1, src) == 1) {
+        int recId = 0;
+        memcpy(&recId, buf, sizeof(int));
+        if (recId == targetId) {
+            removed++;
+        } else if (fwrite(buf, recSize, 1, dst) != 1) {
+            fclose(src);
+            fclose(dst);
+            remove(tmpPath);
+            return 0;
+        }
+    }
+
+    fclose(src);
+    fclose(dst);
+
+    if (remove(origPath) != 0 || rename(tmpPath, origPath) != 0) {
+        remove(tmpPath);
+        return 0;
+    }
+
+    if (removedCount != NULL) *removedCount = removed;
+    return 1;
+}
+
+/* Deletes a station from STATIONS.DAT and cascades to remove its records from AQI_DATA.DAT */
+static int deleteStationById(int id, int *aqiRemoved, char *errBuf, size_t errSz) {
+    AirStation s;
+    int stRemoved = 0, histRemoved = 0;
+    if (id <= 0 || !getStation(id, &s)) {
+        snprintf(errBuf, errSz, "Station not found.");
+        return 0;
+    }
+    if (!filterBinaryRecords(STATION_FILE, sizeof(AirStation), id, &stRemoved) || stRemoved == 0) {
+        snprintf(errBuf, errSz, "Failed to remove station.");
+        return 0;
+    }
+    if (!filterBinaryRecords(AQI_FILE, sizeof(AQIRecord), id, &histRemoved)) {
+        snprintf(errBuf, errSz, "Station removed, but failed to clean AQI history.");
+        return 0;
+    }
+    if (aqiRemoved != NULL) *aqiRemoved = histRemoved;
+    return 1;
+}
+
+/* Deletes an industry from INDUSTRY.DAT and cascades to remove its audits from AUDIT.DAT */
+static int deleteIndustryById(int id, int *auditsRemoved, char *errBuf, size_t errSz) {
+    IndustryUnit u;
+    int indRemoved = 0, audRemoved = 0;
+    if (id <= 0 || !getIndustry(id, &u)) {
+        snprintf(errBuf, errSz, "Industrial unit not found.");
+        return 0;
+    }
+    if (!filterBinaryRecords(INDUSTRY_FILE, sizeof(IndustryUnit), id, &indRemoved) || indRemoved == 0) {
+        snprintf(errBuf, errSz, "Failed to remove industrial unit.");
+        return 0;
+    }
+    if (!filterBinaryRecords(AUDIT_FILE, sizeof(AuditRecord), id, &audRemoved)) {
+        snprintf(errBuf, errSz, "Industry removed, but failed to clean audit history.");
+        return 0;
+    }
+    if (auditsRemoved != NULL) *auditsRemoved = audRemoved;
+    return 1;
+}
+
+/* Updates an existing IndustryUnit's name, zone, emission limits, and penalty rate in-place */
+static int updateIndustryById(int id, const char *name, const char *zone, const float limits[5], float rate, char *errBuf, size_t errSz) {
+    FILE *fp;
+    IndustryUnit temp;
+    long idx = 0, targetIdx = -1;
+    int i;
+
+    if (id <= 0 || name == NULL || name[0] == '\0' || zone == NULL || zone[0] == '\0' || rate < 0.0f) {
+        snprintf(errBuf, errSz, "Valid industry ID, name, zone, and non-negative penalty rate are required.");
+        return 0;
+    }
+    for (i = 0; i < 5; i++) {
+        if (limits[i] < 0.0f) {
+            snprintf(errBuf, errSz, "Emission limits must be non-negative.");
+            return 0;
+        }
+    }
+
+    fp = openDataFile(INDUSTRY_FILE, "rb");
+    if (fp == NULL) {
+        snprintf(errBuf, errSz, "No industrial units registered yet.");
+        return 0;
+    }
+    while (fread(&temp, sizeof(IndustryUnit), 1, fp) == 1) {
+        if (temp.industryID == id) {
+            targetIdx = idx;
+            break;
+        }
+        idx++;
+    }
+    fclose(fp);
+
+    if (targetIdx == -1) {
+        snprintf(errBuf, errSz, "Industrial unit not found.");
+        return 0;
+    }
+
+    strncpy(temp.industryName, name, sizeof(temp.industryName) - 1);
+    temp.industryName[sizeof(temp.industryName) - 1] = '\0';
+    strncpy(temp.zone, zone, sizeof(temp.zone) - 1);
+    temp.zone[sizeof(temp.zone) - 1] = '\0';
+    for (i = 0; i < 5; i++) temp.limits[i] = limits[i];
+    temp.penaltyRate = rate;
+
+    fp = openDataFile(INDUSTRY_FILE, "r+b");
+    if (fp == NULL || fseek(fp, targetIdx * (long)sizeof(IndustryUnit), SEEK_SET) != 0 ||
+        fwrite(&temp, sizeof(IndustryUnit), 1, fp) != 1) {
+        if (fp != NULL) fclose(fp);
+        snprintf(errBuf, errSz, "Error updating industry file.");
+        return 0;
+    }
+    fclose(fp);
+    return 1;
+}
+
+/*
+   saveOrEditAQI():
+   Shared persistence helper used by BOTH the interactive menus and the JSON web API.
+   - If isEdit == 0: Creates a brand new AQIRecord and appends ("ab") it to AQI_DATA.DAT.
+   - If isEdit == 1: Finds the byte position (targetIdx * sizeof(AQIRecord)) of the
+     station's latest record, opens AQI_DATA.DAT in read+write binary mode ("r+b"),
+     jumps straight to that offset with fseek(), and overwrites just that 1 record
+     in-place (so file size has no fixed limit).
+   Returns 1 on success (writing updated record to *outRec) or 0 with message in errBuf.
+*/
+static int saveOrEditAQI(int isEdit, int id, const char *date, int hours, const float vals[8], AQIRecord *outRec, char *errBuf, size_t errSz) {
+    AirStation s;
+    FILE *fp;
+    AQIRecord rec;
+    int i;
+
+    if (!getStation(id, &s)) {
+        snprintf(errBuf, errSz, "Station not found.");
+        return 0;
+    }
+    if (hours < 0 || hours > 24) {
+        snprintf(errBuf, errSz, "Valid hours must be between 0 and 24.");
+        return 0;
+    }
+
+    if (isEdit) {
+        long idx = 0, targetIdx = -1;
+        AQIRecord temp;
+        fp = openDataFile(AQI_FILE, "rb");
+        if (fp == NULL) {
+            snprintf(errBuf, errSz, "No AQI records found to edit.");
+            return 0;
+        }
+        /* Find the index of the latest record belonging to station 'id' */
+        while (fread(&temp, sizeof(AQIRecord), 1, fp) == 1) {
+            if (temp.stationID == id) {
+                targetIdx = idx;
+                rec = temp;
+            }
+            idx++;
+        }
+        fclose(fp);
+
+        if (targetIdx == -1) {
+            snprintf(errBuf, errSz, "No existing AQI reading for this station.");
+            return 0;
+        }
+
+        /* Safely copy date with guaranteed '\0' null-terminator, then recalculate AQI */
+        strncpy(rec.date, date, sizeof(rec.date) - 1);
+        rec.date[sizeof(rec.date) - 1] = '\0';
+        rec.dataHours = hours;
+        for (i = 0; i < 8; i++) rec.pollutants[i] = vals[i];
+        calculateAQI(&rec);
+
+        /* Seek directly to that record's byte position and overwrite it in-place */
+        fp = openDataFile(AQI_FILE, "r+b");
+        if (fp == NULL || fseek(fp, targetIdx * (long)sizeof(AQIRecord), SEEK_SET) != 0 ||
+            fwrite(&rec, sizeof(AQIRecord), 1, fp) != 1) {
+            if (fp != NULL) fclose(fp);
+            snprintf(errBuf, errSz, "Error updating AQI file.");
+            return 0;
+        }
+        fclose(fp);
+    } else {
+        rec.stationID = id;
+        strncpy(rec.date, date, sizeof(rec.date) - 1);
+        rec.date[sizeof(rec.date) - 1] = '\0';
+        rec.dataHours = hours;
+        for (i = 0; i < 8; i++) rec.pollutants[i] = vals[i];
+        calculateAQI(&rec);
+
+        /* Append new snapshot to the end of AQI_DATA.DAT */
+        fp = openDataFile(AQI_FILE, "ab");
+        if (fp == NULL || fwrite(&rec, sizeof(AQIRecord), 1, fp) != 1) {
+            if (fp != NULL) fclose(fp);
+            snprintf(errBuf, errSz, "Error opening AQI file.");
+            return 0;
+        }
+        fclose(fp);
+    }
+
+    if (outRec != NULL) *outRec = rec;
+    return 1;
+}
+
+/* Interactive CLI function: reads new pollutant values from keyboard and appends to AQI_DATA.DAT */
 void recordAQI() {
     AQIRecord r;
     AirStation s;
-    FILE *fp;
+    char err[128];
     int i;
 
     printf("\n--- ENTER NEW AQI READING ---\n");
     listStationIDs();
-    printf("Station ID: ");
-    scanf("%d", &r.stationID);
+    r.stationID = readIntPrompt("Station ID: ", -1);
 
     if (!getStation(r.stationID, &s)) {
         printf("Error: Station not found. Register it first.\n");
@@ -438,26 +854,20 @@ void recordAQI() {
     }
 
     printf("Date (DD-MM-YYYY): ");
-    scanf("%s", r.date);
-    printf("Valid Data Hours (0-24): ");
-    scanf("%d", &r.dataHours);
+    scanf("%11s", r.date);
+    r.dataHours = readIntPrompt("Valid Data Hours (0-24): ", -1);
 
     printf("Enter pollutant values (-1 if unavailable):\n");
     for (i = 0; i < 8; i++) {
         printf("  %-5s [Range %-8s | Safe <= %.1f]: ",
                pollutantNames[i], pollutantRanges[i], safeLimits[i]);
-        scanf("%f", &r.pollutants[i]);
+        r.pollutants[i] = readFloatPrompt(NULL, -1.0f);
     }
 
-    calculateAQI(&r);
-
-    fp = fopen(AQI_FILE, "ab");
-    if (fp == NULL) {
-        printf("Error opening AQI file.\n");
+    if (!saveOrEditAQI(0, r.stationID, r.date, r.dataHours, r.pollutants, &r, err, sizeof(err))) {
+        printf("Error: %s\n", err);
         return;
     }
-    fwrite(&r, sizeof(AQIRecord), 1, fp);
-    fclose(fp);
 
     printf("\nStation: %s (%s)\n", s.stationName, s.city);
     if (r.aqi < 0) {
@@ -469,79 +879,59 @@ void recordAQI() {
     }
 }
 
+/* Interactive CLI function: lets user update the latest stored AQI reading for a station */
 void editAQIReading() {
-    AQIRecord recordList[MAX_RECORDS];
+    AQIRecord current;
     AirStation s;
-    FILE *fp;
-    int total = 0, targetIdx = -1, id, i;
+    char date[12];
+    char err[128];
+    float vals[8];
+    int id, hours, i;
 
     printf("\n--- EDIT / UPDATE STATION AQI READING ---\n");
     listStationIDs();
-    printf("Enter Station ID to edit: ");
-    scanf("%d", &id);
+    id = readIntPrompt("Enter Station ID to edit: ", -1);
 
     if (!getStation(id, &s)) {
         printf("Error: Station not found.\n");
         return;
     }
-
-    fp = fopen(AQI_FILE, "rb");
-    if (fp == NULL) {
-        printf("No AQI records found to edit.\n");
-        return;
-    }
-
-    while (total < MAX_RECORDS && fread(&recordList[total], sizeof(AQIRecord), 1, fp) == 1) {
-        if (recordList[total].stationID == id) {
-            targetIdx = total;
-        }
-        total++;
-    }
-    fclose(fp);
-
-    if (targetIdx == -1) {
+    if (!getLatestAQI(id, &current)) {
         printf("No existing AQI reading for %s. Use 'Add New AQI Reading' first.\n", s.stationName);
         return;
     }
 
-    printf("\nEditing latest reading for %s (Current AQI: %d)\n",
-           s.stationName, recordList[targetIdx].aqi);
-    printf("New Date (DD-MM-YYYY) [was %s]: ", recordList[targetIdx].date);
-    scanf("%s", recordList[targetIdx].date);
-    printf("Valid Data Hours (0-24) [was %d]: ", recordList[targetIdx].dataHours);
-    scanf("%d", &recordList[targetIdx].dataHours);
+    printf("\nEditing latest reading for %s (Current AQI: %d)\n", s.stationName, current.aqi);
+    printf("New Date (DD-MM-YYYY) [was %s]: ", current.date);
+    scanf("%11s", date);
+    printf("Valid Data Hours (0-24) [was %d]: ", current.dataHours);
+    hours = readIntPrompt(NULL, -1);
 
     printf("Enter updated pollutant values (-1 if unavailable):\n");
     for (i = 0; i < 8; i++) {
         printf("  %-5s [Range %-8s | Safe <= %-5.1f | Old: %.1f]: ",
                pollutantNames[i], pollutantRanges[i],
-               safeLimits[i], recordList[targetIdx].pollutants[i]);
-        scanf("%f", &recordList[targetIdx].pollutants[i]);
+               safeLimits[i], current.pollutants[i]);
+        vals[i] = readFloatPrompt(NULL, -1.0f);
     }
 
-    calculateAQI(&recordList[targetIdx]);
-
-    fp = fopen(AQI_FILE, "wb");
-    if (fp == NULL) {
-        printf("Error updating AQI file.\n");
+    if (!saveOrEditAQI(1, id, date, hours, vals, &current, err, sizeof(err))) {
+        printf("Error: %s\n", err);
         return;
     }
-    fwrite(recordList, sizeof(AQIRecord), total, fp);
-    fclose(fp);
 
     printf("\n>>> Record Updated! New AQI for %s: ", s.stationName);
-    if (recordList[targetIdx].aqi < 0) {
+    if (current.aqi < 0) {
         printf("INSUFFICIENT DATA\n");
     } else {
         printf("%d (%s) | Culprit: %s\n",
-               recordList[targetIdx].aqi,
-               getCategory(recordList[targetIdx].aqi),
-               recordList[targetIdx].responsible);
+               current.aqi, getCategory(current.aqi), current.responsible);
     }
 }
 
+/* Interactive CLI report: prints formatted table of all stations + Mumbai city average & hotspots */
 void viewAQIReport() {
-    FILE *fp = fopen(STATION_FILE, "rb");
+    FILE *fp = openDataFile(STATION_FILE, "rb");
     AirStation s;
     AQIRecord r;
     int validStations = 0, aboveSafe = 0;
@@ -602,6 +992,7 @@ void viewAQIReport() {
     }
 }
 
+/* Interactive CLI breakdown: prints all 8 pollutants, +/- safe limit deviation, and sub-indices */
 void viewDetailedAQI() {
     int id, i;
     float diff;
@@ -610,8 +1001,7 @@ void viewDetailedAQI() {
 
     printf("\n--- DETAILED STATION AQI & SAFE LIMIT CHECK ---\n");
     listStationIDs();
-    printf("Enter Station ID: ");
-    scanf("%d", &id);
+    id = readIntPrompt("Enter Station ID: ", -1);
 
     if (!getStation(id, &s) || !getLatestAQI(id, &r)) {
         printf("Station or AQI reading not found.\n");
@@ -648,7 +1038,7 @@ void viewDetailedAQI() {
     }
 }
 
-/* NEW: Chronological History & Trend Analyzer from AQI_DATA.DAT */
+/* Interactive CLI history log: scans all records in AQI_DATA.DAT for one station and computes trend */
 void viewStationHistory() {
     int id, count = 0, validCount = 0;
     int firstAQI = -1, lastAQI = -1, minAQI = 9999, maxAQI = -1;
@@ -660,15 +1050,14 @@ void viewStationHistory() {
 
     printf("\n--- HISTORICAL STATION AQI LOG & TREND ---\n");
     listStationIDs();
-    printf("Enter Station ID: ");
-    scanf("%d", &id);
+    id = readIntPrompt("Enter Station ID: ", -1);
 
     if (!getStation(id, &s)) {
         printf("Error: Station not found.\n");
         return;
     }
 
-    fp = fopen(AQI_FILE, "rb");
+    fp = openDataFile(AQI_FILE, "rb");
     if (fp == NULL) {
         printf("No historical records found.\n");
         return;
@@ -699,6 +1088,7 @@ void viewStationHistory() {
     fclose(fp);
 
     printf("-----------------------------------------------------------------\n");
+    /* Compare first and last AQI readings (+/-3 tolerance) to determine air quality trend */
     if (validCount >= 2) {
         if (lastAQI < firstAQI - 3)      trend = "Improving";
         else if (lastAQI > firstAQI + 3) trend = "Worsening";
@@ -717,6 +1107,7 @@ void viewStationHistory() {
 
 /* ---------------- INDUSTRIAL EMISSION AUDITOR ---------------- */
 
+/* Interactive CLI function: registers a new factory and its 5 emission limits into INDUSTRY.DAT */
 void addIndustry() {
     IndustryUnit u, temp;
     FILE *fp;
@@ -724,8 +1115,11 @@ void addIndustry() {
 
     printf("\n--- REGISTER INDUSTRIAL UNIT ---\n");
     listIndustryIDs();
-    printf("New Industry ID: ");
-    scanf("%d", &u.industryID);
+    u.industryID = readIntPrompt("New Industry ID: ", -1);
+    if (u.industryID <= 0) {
+        printf("Error: Industry ID must be positive.\n");
+        return;
+    }
 
     if (getIndustry(u.industryID, &temp)) {
         printf("Error: Industry ID already exists.\n");
@@ -733,19 +1127,18 @@ void addIndustry() {
     }
 
     printf("Industry Name: ");
-    scanf(" %[^\n]", u.industryName);
+    scanf(" %29[^\n]", u.industryName);
     printf("Industrial Zone: ");
-    scanf(" %[^\n]", u.zone);
+    scanf(" %24[^\n]", u.zone);
 
     printf("Enter permissible emission limits (Standard: PM10=100, PM2.5=60):\n");
     for (i = 0; i < 5; i++) {
         printf("  %s limit: ", indPollutants[i]);
-        scanf("%f", &u.limits[i]);
+        u.limits[i] = readFloatPrompt(NULL, 0.0f);
     }
-    printf("Penalty rate per unit excess: ");
-    scanf("%f", &u.penaltyRate);
+    u.penaltyRate = readFloatPrompt("Penalty rate per unit excess: ", 0.0f);
 
-    fp = fopen(INDUSTRY_FILE, "ab");
+    fp = openDataFile(INDUSTRY_FILE, "ab");
     if (fp == NULL) {
         printf("Error opening industry file.\n");
         return;
@@ -756,6 +1149,68 @@ void addIndustry() {
     printf("Industrial unit registered successfully.\n");
 }
 
+/* Interactive CLI function: updates an existing industry's limits & penalty rate */
+static void editIndustryMenu() {
+    IndustryUnit u;
+    char name[30], zone[25], err[128];
+    float limits[5], rate;
+    int id, i;
+
+    printf("\n--- UPDATE INDUSTRIAL UNIT ---\n");
+    listIndustryIDs();
+    id = readIntPrompt("Industry ID to edit: ", -1);
+    if (!getIndustry(id, &u)) {
+        printf("Error: Industrial unit not found.\n");
+        return;
+    }
+
+    printf("New Name [was %s]: ", u.industryName);
+    scanf(" %29[^\n]", name);
+    printf("New Zone [was %s]: ", u.zone);
+    scanf(" %24[^\n]", zone);
+    for (i = 0; i < 5; i++) {
+        printf("  %s limit [was %.1f]: ", indPollutants[i], u.limits[i]);
+        limits[i] = readFloatPrompt(NULL, u.limits[i]);
+    }
+    printf("Penalty rate [was %.1f]: ", u.penaltyRate);
+    rate = readFloatPrompt(NULL, u.penaltyRate);
+
+    if (!updateIndustryById(id, name, zone, limits, rate, err, sizeof(err))) {
+        printf("Error: %s\n", err);
+    } else {
+        printf("Industrial unit updated successfully.\n");
+    }
+}
+
+/* Interactive CLI function: deletes a station (and its AQI history) */
+static void deleteStationMenu() {
+    char err[128];
+    int id, removed = 0;
+    printf("\n--- DELETE AIR STATION ---\n");
+    listStationIDs();
+    id = readIntPrompt("Station ID to delete: ", -1);
+    if (!deleteStationById(id, &removed, err, sizeof(err))) {
+        printf("Error: %s\n", err);
+    } else {
+        printf("Station %d deleted (%d AQI history records removed).\n", id, removed);
+    }
+}
+
+/* Interactive CLI function: deletes an industrial unit (and its audit logs) */
+static void deleteIndustryMenu() {
+    char err[128];
+    int id, removed = 0;
+    printf("\n--- DELETE INDUSTRIAL UNIT ---\n");
+    listIndustryIDs();
+    id = readIntPrompt("Industry ID to delete: ", -1);
+    if (!deleteIndustryById(id, &removed, err, sizeof(err))) {
+        printf("Error: %s\n", err);
+    } else {
+        printf("Industry %d deleted (%d audit records removed).\n", id, removed);
+    }
+}
+
+/* Interactive CLI function: compares measured factory emissions against limits and saves to AUDIT.DAT */
 void auditIndustry() {
     IndustryUnit u;
     AuditRecord a;
@@ -765,8 +1220,7 @@ void auditIndustry() {
 
     printf("\n--- INDUSTRIAL EMISSION AUDIT ---\n");
     listIndustryIDs();
-    printf("Industry ID: ");
-    scanf("%d", &a.industryID);
+    a.industryID = readIntPrompt("Industry ID: ", -1);
 
     if (!getIndustry(a.industryID, &u)) {
         printf("Error: Industrial unit not found.\n");
@@ -774,12 +1228,12 @@ void auditIndustry() {
     }
 
     printf("Audit Date (DD-MM-YYYY): ");
-    scanf("%s", a.date);
+    scanf("%11s", a.date);
 
     printf("Enter measured emissions:\n");
     for (i = 0; i < 5; i++) {
         printf("  %s (Limit <= %.1f): ", indPollutants[i], u.limits[i]);
-        scanf("%f", &a.measured[i]);
+        a.measured[i] = readFloatPrompt(NULL, 0.0f);
 
         diff = a.measured[i] - u.limits[i];
         printf("     -> Deviation: %+.2f\n", diff);
@@ -792,7 +1246,7 @@ void auditIndustry() {
     a.violation = (excess > 0.0) ? 1 : 0;
     a.simulatedPenalty = excess * u.penaltyRate;
 
-    fp = fopen(AUDIT_FILE, "ab");
+    fp = openDataFile(AUDIT_FILE, "ab");
     if (fp == NULL) {
         printf("Error opening audit file.\n");
         return;
@@ -809,8 +1263,9 @@ void auditIndustry() {
     }
 }
 
+/* Interactive CLI ledger: prints all historical factory inspections stored in AUDIT.DAT */
 void viewAuditAlerts() {
-    FILE *fp = fopen(AUDIT_FILE, "rb");
+    FILE *fp = openDataFile(AUDIT_FILE, "rb");
     AuditRecord a;
     IndustryUnit u;
 
@@ -842,6 +1297,7 @@ void viewAuditAlerts() {
 
 /* ---------------- MENUS & MAIN ---------------- */
 
+/* Terminal menu for Government/Municipal officials (full read + write access) */
 void officialMenu() {
     int choice;
     do {
@@ -855,9 +1311,11 @@ void officialMenu() {
         printf("7. Run Industrial Emission Audit\n");
         printf("8. View Industrial Audit Alerts\n");
         printf("9. View Station Historical AQI Log & Trend\n");
-        printf("10. Logout\n");
-        printf("Choose option: ");
-        scanf("%d", &choice);
+        printf("10. Edit Industrial Unit Limits\n");
+        printf("11. Delete Air Station\n");
+        printf("12. Delete Industrial Unit\n");
+        printf("13. Logout\n");
+        choice = readIntPrompt("Choose option: ", 13);
 
         switch (choice) {
             case 1:  viewAQIReport(); break;
@@ -869,12 +1327,16 @@ void officialMenu() {
             case 7:  auditIndustry(); break;
             case 8:  viewAuditAlerts(); break;
             case 9:  viewStationHistory(); break;
-            case 10: printf("Logged out.\n"); break;
+            case 10: editIndustryMenu(); break;
+            case 11: deleteStationMenu(); break;
+            case 12: deleteIndustryMenu(); break;
+            case 13: printf("Logged out.\n"); break;
             default: printf("Invalid option.\n");
         }
-    } while (choice != 10);
+    } while (choice != 13);
 }
 
+/* Terminal menu for public citizens (read-only access to reports, health plans, and alerts) */
 void publicMenu() {
     int choice;
     do {
@@ -884,8 +1346,7 @@ void publicMenu() {
         printf("3. View Industrial Emission Alerts\n");
         printf("4. View Station Historical AQI Log & Trend\n");
         printf("5. Back to Main Menu\n");
-        printf("Choose option: ");
-        scanf("%d", &choice);
+        choice = readIntPrompt("Choose option: ", 5);
 
         switch (choice) {
             case 1: viewAQIReport(); break;
@@ -898,6 +1359,9 @@ void publicMenu() {
     } while (choice != 5);
 }
 
+/* ---------------- JSON API & SELF-TEST LAYER (USED BY Server.java) ---------------- */
+
+/* Reads OFFICIAL_PASSWORD from the OS environment, or falls back to "AIR2026" */
 const char* getOfficialPassword() {
     const char *envPass = getenv("OFFICIAL_PASSWORD");
     if (envPass != NULL && envPass[0] != '\0') {
@@ -906,6 +1370,11 @@ const char* getOfficialPassword() {
     return DEFAULT_OFFICIAL_PASSWORD;
 }
 
+/*
+   printJsonStr():
+   Prints a C string wrapped in double quotes "..." with special characters escaped
+   (\", \\, \n, \r, \t) so that the JSON output is always valid for JavaScript/Java.
+*/
 static void printJsonStr(const char *s) {
     putchar('"');
     for (; *s; s++) {
@@ -921,12 +1390,14 @@ static void printJsonStr(const char *s) {
     putchar('"');
 }
 
+/* Verifies password via strcmp() == 0 (returns 1 if matched, 0 otherwise) */
 static int checkAuth(const char *pass) {
     return pass != NULL && strcmp(pass, getOfficialPassword()) == 0;
 }
 
+/* Handles `--json report`: emits all stations, city average, cleanest/worst hotspot, and advisory */
 static void jsonReport() {
-    FILE *fp = fopen(STATION_FILE, "rb");
+    FILE *fp = openDataFile(STATION_FILE, "rb");
     AirStation s;
     AQIRecord r;
     int first = 1, validStations = 0, aboveSafe = 0;
@@ -992,6 +1463,7 @@ static void jsonReport() {
     printf("}\n");
 }
 
+/* Handles `--json detail <id>`: emits all 8 pollutants, safe limits, deviations, and health advisory */
 static void jsonDetail(int id) {
     AirStation s;
     AQIRecord r;
@@ -1041,6 +1513,7 @@ static void jsonDetail(int id) {
     putchar('\n');
 }
 
+/* Handles `--json history <id>`: emits chronological records + min/max/avg/trend for one station */
 static void jsonHistory(int id) {
     AirStation s;
     AQIRecord r;
@@ -1061,7 +1534,7 @@ static void jsonHistory(int id) {
     printJsonStr(s.city);
     printf("},\"records\":[");
 
-    fp = fopen(AQI_FILE, "rb");
+    fp = openDataFile(AQI_FILE, "rb");
     if (fp != NULL) {
         while (fread(&r, sizeof(AQIRecord), 1, fp) == 1) {
             if (r.stationID == id) {
@@ -1107,8 +1580,9 @@ static void jsonHistory(int id) {
     printf("}\n");
 }
 
+/* Handles `--json alerts`: emits all factory audit records plus total violation count & penalty */
 static void jsonAlerts() {
-    FILE *fp = fopen(AUDIT_FILE, "rb");
+    FILE *fp = openDataFile(AUDIT_FILE, "rb");
     AuditRecord a;
     IndustryUnit u;
     int first = 1, violations = 0;
@@ -1138,8 +1612,9 @@ static void jsonAlerts() {
     printf("],\"violations\":%d,\"totalPenalty\":%.2f}\n", violations, totalPenalty);
 }
 
+/* Handles `--json industries <pass>`: returns registered factories + limits for Official Mode */
 static void jsonIndustries() {
-    FILE *fp = fopen(INDUSTRY_FILE, "rb");
+    FILE *fp = openDataFile(INDUSTRY_FILE, "rb");
     IndustryUnit u;
     int first = 1;
 
@@ -1152,13 +1627,15 @@ static void jsonIndustries() {
             printJsonStr(u.industryName);
             printf(",\"zone\":");
             printJsonStr(u.zone);
-            putchar('}');
+            printf(",\"limits\":[%.1f,%.1f,%.1f,%.1f,%.1f],\"penaltyRate\":%.2f}",
+                   u.limits[0], u.limits[1], u.limits[2], u.limits[3], u.limits[4], u.penaltyRate);
         }
         fclose(fp);
     }
     printf("]}\n");
 }
 
+/* Handles `--json add-station <pass> <id> <name> <city>`: validates and saves a new station */
 static void jsonAddStation(int id, const char *name, const char *city) {
     AirStation s, temp;
     FILE *fp;
@@ -1176,7 +1653,7 @@ static void jsonAddStation(int id, const char *name, const char *city) {
     strncpy(s.city, city, sizeof(s.city) - 1);
     s.city[sizeof(s.city) - 1] = '\0';
 
-    fp = fopen(STATION_FILE, "ab");
+    fp = openDataFile(STATION_FILE, "ab");
     if (fp == NULL) {
         printf("{\"ok\":false,\"error\":\"Error opening station file.\"}\n");
         return;
@@ -1186,74 +1663,69 @@ static void jsonAddStation(int id, const char *name, const char *city) {
     printf("{\"ok\":true}\n");
 }
 
+/* Handles `--json add-aqi` and `--json edit-aqi`: delegates to saveOrEditAQI() and prints JSON */
 static void jsonSaveAQI(int isEdit, int id, const char *date, int hours, float vals[8]) {
-    AirStation s;
-    FILE *fp;
-    int i;
-
-    if (!getStation(id, &s)) {
-        printf("{\"ok\":false,\"error\":\"Station not found.\"}\n");
+    AQIRecord rec;
+    char err[128];
+    if (!saveOrEditAQI(isEdit, id, date, hours, vals, &rec, err, sizeof(err))) {
+        printf("{\"ok\":false,\"error\":");
+        printJsonStr(err);
+        printf("}\n");
         return;
     }
-
-    if (isEdit) {
-        AQIRecord recordList[MAX_RECORDS];
-        int total = 0, targetIdx = -1;
-        fp = fopen(AQI_FILE, "rb");
-        if (fp == NULL) {
-            printf("{\"ok\":false,\"error\":\"No AQI records found to edit.\"}\n");
-            return;
-        }
-        while (total < MAX_RECORDS && fread(&recordList[total], sizeof(AQIRecord), 1, fp) == 1) {
-            if (recordList[total].stationID == id) targetIdx = total;
-            total++;
-        }
-        fclose(fp);
-        if (targetIdx == -1) {
-            printf("{\"ok\":false,\"error\":\"No existing AQI reading for this station.\"}\n");
-            return;
-        }
-        strncpy(recordList[targetIdx].date, date, sizeof(recordList[targetIdx].date) - 1);
-        recordList[targetIdx].date[sizeof(recordList[targetIdx].date) - 1] = '\0';
-        recordList[targetIdx].dataHours = hours;
-        for (i = 0; i < 8; i++) recordList[targetIdx].pollutants[i] = vals[i];
-        calculateAQI(&recordList[targetIdx]);
-
-        fp = fopen(AQI_FILE, "wb");
-        if (fp == NULL) {
-            printf("{\"ok\":false,\"error\":\"Error updating AQI file.\"}\n");
-            return;
-        }
-        fwrite(recordList, sizeof(AQIRecord), total, fp);
-        fclose(fp);
-        printf("{\"ok\":true,\"aqi\":%d}\n", recordList[targetIdx].aqi);
-    } else {
-        AQIRecord r;
-        r.stationID = id;
-        strncpy(r.date, date, sizeof(r.date) - 1);
-        r.date[sizeof(r.date) - 1] = '\0';
-        r.dataHours = hours;
-        for (i = 0; i < 8; i++) r.pollutants[i] = vals[i];
-        calculateAQI(&r);
-
-        fp = fopen(AQI_FILE, "ab");
-        if (fp == NULL) {
-            printf("{\"ok\":false,\"error\":\"Error opening AQI file.\"}\n");
-            return;
-        }
-        fwrite(&r, sizeof(AQIRecord), 1, fp);
-        fclose(fp);
-        printf("{\"ok\":true,\"aqi\":%d}\n", r.aqi);
-    }
+    printf("{\"ok\":true,\"aqi\":%d}\n", rec.aqi);
 }
 
+/*
+   Handles `--json sync-batch <pass> <date> <hours> <id1> <8 values> [<id2> <8 values> ...]`:
+   Updates (or inserts) readings for ALL stations in a single process call instead of
+   launching the C program 10 separate times. Each station occupies 9 argv items.
+*/
+static void jsonSyncBatch(const char *date, int hours, int count, char *argv[], int startIdx) {
+    int i, j, updated = 0;
+    if (hours < 0 || hours > 24 || count <= 0) {
+        printf("{\"ok\":false,\"error\":\"Invalid batch hours or station count.\"}\n");
+        return;
+    }
+    printf("{\"ok\":true,\"results\":[");
+    for (i = 0; i < count; i++) {
+        int id = 0, isEdit = 0;
+        float vals[8];
+        AQIRecord rec, existing;
+        char err[128];
+        int base = startIdx + i * 9; /* 1 ID + 8 pollutant values = 9 arguments per station */
+        if (!parseStrictInt(argv[base], &id) || id <= 0) {
+            continue;
+        }
+        for (j = 0; j < 8; j++) {
+            if (!parseStrictFloat(argv[base + 1 + j], &vals[j])) {
+                vals[j] = -1.0f;
+            }
+        }
+        isEdit = getLatestAQI(id, &existing);
+        if (saveOrEditAQI(isEdit, id, date, hours, vals, &rec, err, sizeof(err))) {
+            if (updated > 0) putchar(',');
+            printf("{\"id\":%d,\"aqi\":%d}", id, rec.aqi);
+            updated++;
+        }
+    }
+    printf("],\"updated\":%d}\n", updated);
+}
+
+/* Handles `--json add-industry ...`: validates limits/rate and registers a new factory */
 static void jsonAddIndustry(int id, const char *name, const char *zone, float limits[5], float rate) {
     IndustryUnit u, temp;
     FILE *fp;
     int i;
-    if (id <= 0 || name == NULL || name[0] == '\0' || zone == NULL || zone[0] == '\0') {
-        printf("{\"ok\":false,\"error\":\"Valid industry ID, name, and zone are required.\"}\n");
+    if (id <= 0 || name == NULL || name[0] == '\0' || zone == NULL || zone[0] == '\0' || rate < 0.0f) {
+        printf("{\"ok\":false,\"error\":\"Valid industry ID, name, zone, and non-negative penalty rate are required.\"}\n");
         return;
+    }
+    for (i = 0; i < 5; i++) {
+        if (limits[i] < 0.0f) {
+            printf("{\"ok\":false,\"error\":\"Emission limits must be non-negative.\"}\n");
+            return;
+        }
     }
     if (getIndustry(id, &temp)) {
         printf("{\"ok\":false,\"error\":\"Industry ID already exists.\"}\n");
@@ -1267,7 +1739,7 @@ static void jsonAddIndustry(int id, const char *name, const char *zone, float li
     for (i = 0; i < 5; i++) u.limits[i] = limits[i];
     u.penaltyRate = rate;
 
-    fp = fopen(INDUSTRY_FILE, "ab");
+    fp = openDataFile(INDUSTRY_FILE, "ab");
     if (fp == NULL) {
         printf("{\"ok\":false,\"error\":\"Error opening industry file.\"}\n");
         return;
@@ -1277,6 +1749,45 @@ static void jsonAddIndustry(int id, const char *name, const char *zone, float li
     printf("{\"ok\":true}\n");
 }
 
+/* Handles `--json edit-industry ...`: updates limits & penalty rate in INDUSTRY.DAT */
+static void jsonEditIndustry(int id, const char *name, const char *zone, float limits[5], float rate) {
+    char err[128];
+    if (!updateIndustryById(id, name, zone, limits, rate, err, sizeof(err))) {
+        printf("{\"ok\":false,\"error\":");
+        printJsonStr(err);
+        printf("}\n");
+        return;
+    }
+    printf("{\"ok\":true}\n");
+}
+
+/* Handles `--json delete-station <pass> <id>`: deletes station & cascades AQI history */
+static void jsonDeleteStation(int id) {
+    char err[128];
+    int removed = 0;
+    if (!deleteStationById(id, &removed, err, sizeof(err))) {
+        printf("{\"ok\":false,\"error\":");
+        printJsonStr(err);
+        printf("}\n");
+        return;
+    }
+    printf("{\"ok\":true,\"removedHistory\":%d}\n", removed);
+}
+
+/* Handles `--json delete-industry <pass> <id>`: deletes industry & cascades audit logs */
+static void jsonDeleteIndustry(int id) {
+    char err[128];
+    int removed = 0;
+    if (!deleteIndustryById(id, &removed, err, sizeof(err))) {
+        printf("{\"ok\":false,\"error\":");
+        printJsonStr(err);
+        printf("}\n");
+        return;
+    }
+    printf("{\"ok\":true,\"removedAudits\":%d}\n", removed);
+}
+
+/* Handles `--json audit <pass> <id> <date> <m0..m4>`: computes excess & penalty and saves to AUDIT.DAT */
 static void jsonAudit(int id, const char *date, float measured[5]) {
     IndustryUnit u;
     AuditRecord a;
@@ -1287,6 +1798,12 @@ static void jsonAudit(int id, const char *date, float measured[5]) {
     if (!getIndustry(id, &u)) {
         printf("{\"ok\":false,\"error\":\"Industrial unit not found.\"}\n");
         return;
+    }
+    for (i = 0; i < 5; i++) {
+        if (measured[i] < 0.0f) {
+            printf("{\"ok\":false,\"error\":\"Measured emissions must be non-negative.\"}\n");
+            return;
+        }
     }
     a.industryID = id;
     strncpy(a.date, date, sizeof(a.date) - 1);
@@ -1300,7 +1817,7 @@ static void jsonAudit(int id, const char *date, float measured[5]) {
     a.violation = (excess > 0.0f) ? 1 : 0;
     a.simulatedPenalty = excess * u.penaltyRate;
 
-    fp = fopen(AUDIT_FILE, "ab");
+    fp = openDataFile(AUDIT_FILE, "ab");
     if (fp == NULL) {
         printf("{\"ok\":false,\"error\":\"Error opening audit file.\"}\n");
         return;
@@ -1311,8 +1828,64 @@ static void jsonAudit(int id, const char *date, float measured[5]) {
            a.violation ? "true" : "false", a.totalExcess, a.simulatedPenalty);
 }
 
+/*
+   runSelfTests():
+   Runs built-in automated unit tests (`./aqi_system --test`) to verify AQI formulas,
+   CPCB validity rules, and strict numeric parsing without touching any .DAT files.
+*/
+static int runSelfTests() {
+    int passed = 0, failed = 0;
+    AQIRecord r;
+    int tmpInt = 0;
+    float tmpFloat = 0.0f;
+
+    /* 1. Sub-index breakpoint tests across CPCB bands */
+    if (subIndexForPollutant(0, 50.0f) == 50) passed++; else failed++;
+    if (subIndexForPollutant(1, 60.0f) == 100) passed++; else failed++;
+    if (subIndexForPollutant(1, 250.0f) == 400) passed++; else failed++;
+    if (subIndexForPollutant(0, 999.0f) == 500) passed++; else failed++;
+    if (subIndexForPollutant(0, -1.0f) == -1) passed++; else failed++;
+
+    /* 2. CPCB validity rule tests (<16h, <3 pollutants, no PM, valid) */
+    memset(&r, 0, sizeof(r));
+    for (int i = 0; i < 8; i++) r.pollutants[i] = -1.0f;
+    r.pollutants[0] = 54.0f; r.pollutants[1] = 33.0f; r.pollutants[2] = 22.0f;
+    r.dataHours = 15; /* Invalid: < 16 hours */
+    calculateAQI(&r);
+    if (r.aqi == -1) passed++; else failed++;
+
+    r.dataHours = 24;
+    r.pollutants[0] = -1.0f; r.pollutants[1] = -1.0f; r.pollutants[3] = 38.0f; r.pollutants[4] = 0.7f;
+    calculateAQI(&r); /* Invalid: neither PM10 nor PM2.5 present */
+    if (r.aqi == -1) passed++; else failed++;
+
+    r.pollutants[0] = 54.0f; r.pollutants[1] = 33.0f; r.pollutants[2] = 22.0f;
+    calculateAQI(&r); /* Valid: 3 pollutants, PM present, 24 hours -> AQI 54 (PM10) */
+    if (r.aqi == 54 && strcmp(r.responsible, "PM10") == 0) passed++; else failed++;
+
+    /* 3. Strict numeric parser & struct layout alignment tests */
+    if (!parseStrictInt("abc", &tmpInt) && !parseStrictInt("12x", &tmpInt) &&
+        parseStrictInt("101", &tmpInt) && tmpInt == 101) passed++; else failed++;
+    if (!parseStrictFloat("nan", &tmpFloat) && !parseStrictFloat("1.5x", &tmpFloat) &&
+        parseStrictFloat("62.5", &tmpFloat)) passed++; else failed++;
+    if (sizeof(AirStation) <= 512 && sizeof(AQIRecord) <= 512 &&
+        sizeof(IndustryUnit) <= 512 && sizeof(AuditRecord) <= 512) passed++; else failed++;
+
+    printf("C Self-Tests: %d passed, %d failed\n", passed, failed);
+    return failed == 0 ? 0 : 1;
+}
+
+/*
+   runJsonCli():
+   Routes command-line arguments passed by Server.java:
+     argv[0] = program path
+     argv[1] = "--json"
+     argv[2] = subcommand ("report", "detail", "history", "alerts", "login", etc.)
+     argv[3..] = parameters for that subcommand
+*/
 static int runJsonCli(int argc, char *argv[]) {
     const char *cmd;
+    int id = 0, hours = 0, i;
     if (argc < 3) {
         printf("{\"ok\":false,\"error\":\"Missing command.\"}\n");
         return 1;
@@ -1322,9 +1895,17 @@ static int runJsonCli(int argc, char *argv[]) {
     if (strcmp(cmd, "report") == 0) {
         jsonReport();
     } else if (strcmp(cmd, "detail") == 0 && argc >= 4) {
-        jsonDetail(atoi(argv[3]));
+        if (!parseStrictInt(argv[3], &id)) {
+            printf("{\"found\":false,\"error\":\"Invalid station ID.\"}\n");
+        } else {
+            jsonDetail(id);
+        }
     } else if (strcmp(cmd, "history") == 0 && argc >= 4) {
-        jsonHistory(atoi(argv[3]));
+        if (!parseStrictInt(argv[3], &id)) {
+            printf("{\"found\":false,\"error\":\"Invalid station ID.\"}\n");
+        } else {
+            jsonHistory(id);
+        }
     } else if (strcmp(cmd, "alerts") == 0) {
         jsonAlerts();
     } else if (strcmp(cmd, "login") == 0) {
@@ -1341,33 +1922,74 @@ static int runJsonCli(int argc, char *argv[]) {
         }
     } else if (strcmp(cmd, "add-station") == 0 && argc >= 7) {
         if (!checkAuth(argv[3])) printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
-        else jsonAddStation(atoi(argv[4]), argv[5], argv[6]);
+        else if (!parseStrictInt(argv[4], &id)) printf("{\"ok\":false,\"error\":\"Invalid numeric station ID.\"}\n");
+        else jsonAddStation(id, argv[5], argv[6]);
     } else if ((strcmp(cmd, "add-aqi") == 0 || strcmp(cmd, "edit-aqi") == 0) && argc >= 15) {
         if (!checkAuth(argv[3])) {
             printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
+        } else if (!parseStrictInt(argv[4], &id) || !parseStrictInt(argv[6], &hours)) {
+            printf("{\"ok\":false,\"error\":\"Invalid numeric station ID or hours.\"}\n");
         } else {
             float vals[8];
-            int i;
-            for (i = 0; i < 8; i++) vals[i] = (float)atof(argv[7 + i]);
-            jsonSaveAQI(strcmp(cmd, "edit-aqi") == 0, atoi(argv[4]), argv[5], atoi(argv[6]), vals);
+            for (i = 0; i < 8; i++) {
+                if (!parseStrictFloat(argv[7 + i], &vals[i])) {
+                    printf("{\"ok\":false,\"error\":\"Invalid pollutant numeric value.\"}\n");
+                    return 0;
+                }
+            }
+            jsonSaveAQI(strcmp(cmd, "edit-aqi") == 0, id, argv[5], hours, vals);
         }
-    } else if (strcmp(cmd, "add-industry") == 0 && argc >= 13) {
+    } else if (strcmp(cmd, "sync-batch") == 0 && argc >= 15) {
+        int remaining = argc - 6;
         if (!checkAuth(argv[3])) {
             printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
+        } else if (!parseStrictInt(argv[5], &hours) || remaining % 9 != 0) {
+            printf("{\"ok\":false,\"error\":\"Invalid sync-batch payload.\"}\n");
+        } else {
+            jsonSyncBatch(argv[4], hours, remaining / 9, argv, 6);
+        }
+    } else if ((strcmp(cmd, "add-industry") == 0 || strcmp(cmd, "edit-industry") == 0) && argc >= 13) {
+        float rate = 0.0f;
+        if (!checkAuth(argv[3])) {
+            printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
+        } else if (!parseStrictInt(argv[4], &id) || !parseStrictFloat(argv[12], &rate)) {
+            printf("{\"ok\":false,\"error\":\"Invalid industry ID or penalty rate.\"}\n");
         } else {
             float limits[5];
-            int i;
-            for (i = 0; i < 5; i++) limits[i] = (float)atof(argv[7 + i]);
-            jsonAddIndustry(atoi(argv[4]), argv[5], argv[6], limits, (float)atof(argv[12]));
+            for (i = 0; i < 5; i++) {
+                if (!parseStrictFloat(argv[7 + i], &limits[i])) {
+                    printf("{\"ok\":false,\"error\":\"Invalid emission limit value.\"}\n");
+                    return 0;
+                }
+            }
+            if (strcmp(cmd, "edit-industry") == 0) {
+                jsonEditIndustry(id, argv[5], argv[6], limits, rate);
+            } else {
+                jsonAddIndustry(id, argv[5], argv[6], limits, rate);
+            }
         }
+    } else if (strcmp(cmd, "delete-station") == 0 && argc >= 5) {
+        if (!checkAuth(argv[3])) printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
+        else if (!parseStrictInt(argv[4], &id)) printf("{\"ok\":false,\"error\":\"Invalid station ID.\"}\n");
+        else jsonDeleteStation(id);
+    } else if (strcmp(cmd, "delete-industry") == 0 && argc >= 5) {
+        if (!checkAuth(argv[3])) printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
+        else if (!parseStrictInt(argv[4], &id)) printf("{\"ok\":false,\"error\":\"Invalid industry ID.\"}\n");
+        else jsonDeleteIndustry(id);
     } else if (strcmp(cmd, "audit") == 0 && argc >= 11) {
         if (!checkAuth(argv[3])) {
             printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
+        } else if (!parseStrictInt(argv[4], &id)) {
+            printf("{\"ok\":false,\"error\":\"Invalid industry ID.\"}\n");
         } else {
             float measured[5];
-            int i;
-            for (i = 0; i < 5; i++) measured[i] = (float)atof(argv[6 + i]);
-            jsonAudit(atoi(argv[4]), argv[5], measured);
+            for (i = 0; i < 5; i++) {
+                if (!parseStrictFloat(argv[6 + i], &measured[i])) {
+                    printf("{\"ok\":false,\"error\":\"Invalid measured emission value.\"}\n");
+                    return 0;
+                }
+            }
+            jsonAudit(id, argv[5], measured);
         }
     } else {
         printf("{\"ok\":false,\"error\":\"Unknown command or invalid arguments.\"}\n");
@@ -1376,17 +1998,33 @@ static int runJsonCli(int argc, char *argv[]) {
     return 0;
 }
 
+/*
+   main(argc, argv):
+   Entry point of the C program.
+   - argc = number of command-line arguments passed (at least 1, the program name).
+   - argv = array of argument strings.
+   Supports 3 modes:
+     1) `./aqi_system --test`        -> runs C unit self-tests and exits
+     2) `./aqi_system --json <cmd>`  -> executes one JSON API command for Server.java
+     3) `./aqi_system` (no args)     -> launches the interactive terminal menu
+*/
 int main(int argc, char *argv[]) {
     int choice;
     char pass[64];
     const char *expectedPass = getOfficialPassword();
 
+    if (argc > 1 && strcmp(argv[1], "--test") == 0) {
+        return runSelfTests();
+    }
+
+    /* Seed sample .DAT files if they don't exist yet */
     loadSampleData();
 
     if (argc > 1 && strcmp(argv[1], "--json") == 0) {
         return runJsonCli(argc, argv);
     }
 
+    /* Interactive terminal menu loop (repeats until user chooses 3 = Exit) */
     do {
         printf("\n=============================================================\n");
         printf("      MUNICIPAL AQI & INDUSTRIAL EMISSION AUDITOR (v2)\n");
@@ -1394,8 +2032,7 @@ int main(int argc, char *argv[]) {
         printf("1. Official / Govt Login\n");
         printf("2. Public / User Access\n");
         printf("3. Exit\n");
-        printf("Choose option: ");
-        scanf("%d", &choice);
+        choice = readIntPrompt("Choose option: ", 3);
 
         switch (choice) {
             case 1:

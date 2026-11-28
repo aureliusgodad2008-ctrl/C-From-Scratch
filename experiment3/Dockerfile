@@ -14,8 +14,12 @@ RUN javac Server.java
 
 COPY public/ ./public/
 COPY *.DAT ./
+RUN mkdir -p /app/data
 
 ENV PORT=8080
 EXPOSE 8080
+
+HEALTHCHECK --interval=30s --timeout=3s --start-period=10s --retries=3 \
+  CMD ["java", "Server", "--health"]
 
 CMD ["java", "Server"]

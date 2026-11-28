@@ -26,6 +26,13 @@ A full-stack municipal air quality monitoring and industrial emission auditing w
 
 - `PORT` — HTTP port (default: `8080`)
 - `OFFICIAL_PASSWORD` — Official login password (default: `AIR2026`)
+- `DATA_DIR` — Optional directory for `*.DAT` files (e.g., `/app/data` when mounting a persistent Docker volume)
+
+## Automated Tests
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tests/run_tests.ps1
+```
 
 ## Deploy as a Website (Docker)
 

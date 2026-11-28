@@ -4,6 +4,7 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Mumbai AQI &amp; Industrial Emission Auditor</title>
+    <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%232563eb'/><text x='50%' y='56%' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold' font-size='22'>AQI</text></svg>">
     <link rel="stylesheet" href="style.css">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js"></script>
 </head>
@@ -28,6 +29,7 @@
                 <a href="#historyTab" class="nav-link" data-target="historyTab">Trends &amp; History</a>
                 <a href="#detailTab" class="nav-link" data-target="detailTab">Health &amp; Limits</a>
                 <a href="#alertsTab" class="nav-link" data-target="alertsTab">Factory Alerts</a>
+                <a href="architecture.html" class="nav-link">Architecture</a>
                 <a href="#editAqiTab" class="nav-link official-only hidden" data-target="editAqiTab">Update</a>
                 <a href="#registerTab" class="nav-link official-only hidden" data-target="registerTab">Register</a>
                 <a href="#auditTab" class="nav-link official-only hidden" data-target="auditTab">Audit</a>
@@ -182,6 +184,7 @@
                         <button id="syncLiveAllBtn" class="btn btn-primary official-only hidden" onclick="syncAllMumbaiLive()">
                             Sync Live Mumbai AQI (Open-Meteo)
                         </button>
+                        <button class="btn btn-glass" onclick="exportAqiCsv()">Export CSV</button>
                         <button class="btn btn-glass" onclick="loadReport()">Refresh From C</button>
                     </div>
                 </div>
@@ -365,7 +368,10 @@
             <div class="glass-card card-pad">
                 <div class="toolbar">
                     <span class="hint">Violations automatically compute total excess units and penalties inside your C backend.</span>
-                    <button class="btn btn-glass" onclick="loadAlerts()">Refresh Alerts</button>
+                    <div class="inline-form">
+                        <button class="btn btn-glass" onclick="exportAlertsCsv()">Export CSV</button>
+                        <button class="btn btn-glass" onclick="loadAlerts()">Refresh Alerts</button>
+                    </div>
                 </div>
                 <div class="table-wrap">
                     <table>
@@ -447,7 +453,7 @@
                         <select id="aqiStationSelect" required></select>
                     </label>
                     <label>Date (DD-MM-YYYY)
-                        <input type="text" id="aqiDate" value="24-11-2026" required>
+                        <input type="text" id="aqiDate" placeholder="DD-MM-YYYY" required>
                     </label>
                     <label>Valid Data Hours (0-24; &ge;16 needed)
                         <input type="number" id="aqiHours" value="24" min="0" max="24" required>
@@ -507,6 +513,29 @@
                     </form>
                 </div>
             </div>
+
+            <div class="glass-card card-pad" style="margin-top: 20px;">
+                <div class="toolbar">
+                    <h3>Update or Delete Existing Industrial Unit</h3>
+                    <button type="button" class="btn btn-danger btn-sm" onclick="deleteSelectedIndustry()">Delete Selected Industry</button>
+                </div>
+                <form id="editIndustryForm" class="form-grid">
+                    <label>Select Industry
+                        <select id="editIndSelect" required></select>
+                    </label>
+                    <label>Updated Name <input type="text" id="editIndName" required></label>
+                    <label>Updated Zone <input type="text" id="editIndZone" required></label>
+                    <label>PM10 Lim <input type="number" step="0.1" id="el0" required></label>
+                    <label>PM2.5 Lim <input type="number" step="0.1" id="el1" required></label>
+                    <label>SO2 Lim <input type="number" step="0.1" id="el2" required></label>
+                    <label>NO2 Lim <input type="number" step="0.1" id="el3" required></label>
+                    <label>CO Lim <input type="number" step="0.1" id="el4" required></label>
+                    <label>Penalty/Unit <input type="number" step="0.1" id="editIndRate" required></label>
+                    <div class="full-width">
+                        <button type="submit" class="btn btn-primary">Update Industry in INDUSTRY.DAT</button>
+                    </div>
+                </form>
+            </div>
         </section>
 
         <!-- ==================== SECTION 9 (OFFICIAL): RUN FACTORY AUDIT ==================== -->
@@ -523,7 +552,7 @@
                         <select id="auditIndSelect" required></select>
                     </label>
                     <label>Audit Date (DD-MM-YYYY)
-                        <input type="text" id="auditDate" value="24-11-2026" required>
+                        <input type="text" id="auditDate" placeholder="DD-MM-YYYY" required>
                     </label>
                     <label>Measured PM10 <input type="number" step="0.1" id="m0" value="120" required></label>
                     <label>Measured PM2.5 <input type="number" step="0.1" id="m1" value="65" required></label>
@@ -542,9 +571,9 @@
             <div class="glass-card card-pad console-card">
                 <div class="card-header">
                     <div>
-                        <span class="section-tag">LIVE PROOF / STDOUT</span>
-                        <h3>Live C Backend Execution Log (<code>aqi_system.exe</code>)</h3>
-                        <p class="hint">Every calculation, history trend, and file write executes live in your compiled C program.</p>
+                        <span class="section-tag">LIVE PROOF / JSON CLI</span>
+                        <h3>Live C Backend Execution Log (<code>aqi_system --json</code>)</h3>
+                        <p class="hint">Every calculation, history trend, and file write executes live in your compiled C program and returns JSON.</p>
                     </div>
                     <button class="btn btn-glass" onclick="toggleConsole()">Show / Hide Console</button>
                 </div>
@@ -557,10 +586,10 @@
     <div id="loginModal" class="modal hidden">
         <div class="modal-box glass-card">
             <h2>Official / Municipal Login</h2>
-            <p class="hint">Verified directly by your C backend via <code>strcmp()</code> (Password: <code>AIR2026</code>).</p>
+            <p class="hint">Verified directly by the C backend via <code>OFFICIAL_PASSWORD</code>.</p>
             <form id="loginForm" class="form-stack">
                 <label>Official Password
-                    <input type="password" id="loginPassword" placeholder="Enter AIR2026" required>
+                    <input type="password" id="loginPassword" placeholder="Enter official password" autocomplete="current-password" required>
                 </label>
                 <div class="modal-actions">
                     <button type="button" class="btn btn-glass" id="loginCancelBtn">Cancel</button>

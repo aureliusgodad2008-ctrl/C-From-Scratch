@@ -1,0 +1,107 @@
+$ErrorActionPreference = "Stop"
+
+$root = Split-Path -Parent $PSScriptRoot
+Push-Location $root
+
+$tempDir = Join-Path $env:TEMP ("aqi_test_" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Force -Path $tempDir | Out-Null
+
+$serverProc = $null
+try {
+    Write-Host "[1/4] Compiling C engine with -Wall -Wextra and Java server..."
+    gcc -O2 -Wall -Wextra test.c -o aqi_system.exe
+    if ($LASTEXITCODE -ne 0) { throw "gcc compilation failed" }
+
+    javac Server.java
+    if ($LASTEXITCODE -ne 0) { throw "javac compilation failed" }
+
+    Write-Host "[2/4] Running C unit self-tests..."
+    $cTestOut = .\aqi_system.exe --test
+    Write-Host $cTestOut
+    if ($LASTEXITCODE -ne 0) { throw "C self-tests failed" }
+
+    Write-Host "[3/4] Testing DATA_DIR isolation, strict validation, and sync-batch in C..."
+    $env:DATA_DIR = $tempDir
+    $env:OFFICIAL_PASSWORD = "TEST PASS 2026"
+
+    $report = .\aqi_system.exe --json report | ConvertFrom-Json
+    if ($report.stations.Count -ne 10) { throw "Expected 10 seeded stations, got $($report.stations.Count)" }
+    if (-not (Test-Path (Join-Path $tempDir "STATIONS.DAT"))) { throw "DATA_DIR seeding failed" }
+
+    $badId = .\aqi_system.exe --json detail abc | ConvertFrom-Json
+    if ($badId.found -ne $false) { throw "Invalid detail ID was not rejected" }
+
+    $batch = .\aqi_system.exe --json sync-batch "TEST PASS 2026" "28-11-2026" 24 101 50 30 20 35 0.6 10 15 0.2 102 60 35 22 38 0.7 12 18 0.2 | ConvertFrom-Json
+    if (-not $batch.ok -or $batch.updated -ne 2) { throw "Batch sync failed in C" }
+
+    $stdinRecovery = "abc`n3`n" | .\aqi_system.exe
+    if (($stdinRecovery -join "`n") -notmatch "Invalid integer") { throw "Safe scanf terminal recovery failed" }
+
+    Write-Host "[4/4] Testing Server.java HTTP endpoints, security headers, CRUD, and auth sessions..."
+    $serverProc = Start-Process java -ArgumentList "Server" -PassThru -NoNewWindow
+    Start-Sleep -Seconds 2
+
+    $healthHeaders = curl.exe --noproxy '*' -s -D - -o nul http://127.0.0.1:8080/health
+    if (($healthHeaders -join "`n") -notmatch "200") { throw "Expected /health 200" }
+    if (($healthHeaders -join "`n") -notmatch "X-Content-Type-Options:\s*nosniff") { throw "Missing nosniff header" }
+    if (($healthHeaders -join "`n") -notmatch "X-Frame-Options:\s*SAMEORIGIN") { throw "Missing X-Frame-Options header" }
+    if (($healthHeaders -join "`n") -notmatch "Cache-Control:\s*no-store") { throw "Missing Cache-Control: no-store header" }
+
+    $rootCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" http://127.0.0.1:8080/
+    if ($rootCode -ne "200") { throw "Expected / 200, got $rootCode" }
+
+    $archCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" http://127.0.0.1:8080/architecture.html
+    if ($archCode -ne "200") { throw "Expected /architecture.html 200, got $archCode" }
+
+    $srcCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" http://127.0.0.1:8080/test.c
+    if ($srcCode -ne "404") { throw "Expected /test.c 404, got $srcCode" }
+
+    $getLoginCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" http://127.0.0.1:8080/api/login
+    if ($getLoginCode -ne "405") { throw "Expected GET /api/login 405, got $getLoginCode" }
+
+    $unauthIndCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" -X POST http://127.0.0.1:8080/api/industries
+    if ($unauthIndCode -ne "401") { throw "Expected unauth /api/industries 401, got $unauthIndCode" }
+
+    $badLoginCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" -X POST -d "pass=WRONG" http://127.0.0.1:8080/api/login
+    if ($badLoginCode -ne "401") { throw "Expected wrong login 401, got $badLoginCode" }
+
+    $loginResp = curl.exe --noproxy '*' -s -X POST --data-urlencode "pass=TEST PASS 2026" http://127.0.0.1:8080/api/login | ConvertFrom-Json
+    if (-not $loginResp.ok -or [string]::IsNullOrEmpty($loginResp.token)) { throw "Valid login failed" }
+
+    $indResp = curl.exe --noproxy '*' -s -X POST -H "X-Session-Token: $($loginResp.token)" http://127.0.0.1:8080/api/industries | ConvertFrom-Json
+    if (-not $indResp.ok -or $indResp.industries.Count -lt 3) { throw "Session token industries call failed" }
+
+    $badBatch = curl.exe --noproxy '*' -s -X POST -H "X-Session-Token: $($loginResp.token)" -d "date=28-11-2026&hours=24&count=1.5" http://127.0.0.1:8080/api/sync-batch | ConvertFrom-Json
+    if ($badBatch.ok -ne $false) { throw "Decimal sync-batch count was not rejected safely" }
+
+    $syncResp = curl.exe --noproxy '*' -s -X POST -H "X-Session-Token: $($loginResp.token)" -d "date=28-11-2026&hours=24&count=1&id_0=101&p_0_0=52&p_0_1=31&p_0_2=21&p_0_3=36&p_0_4=0.6&p_0_5=11&p_0_6=16&p_0_7=0.2" http://127.0.0.1:8080/api/sync-batch | ConvertFrom-Json
+    if (-not $syncResp.ok -or $syncResp.updated -ne 1) { throw "HTTP sync-batch failed" }
+
+    $editInd = curl.exe --noproxy '*' -s -X POST -H "X-Session-Token: $($loginResp.token)" -d "id=201&name=Mahul+Refinery+Updated&zone=Chembur&l0=95&l1=55&l2=75&l3=75&l4=1.8&rate=750" http://127.0.0.1:8080/api/edit-industry | ConvertFrom-Json
+    if (-not $editInd.ok) { throw "HTTP edit-industry failed" }
+
+    $indAfterEdit = curl.exe --noproxy '*' -s -X POST -H "X-Session-Token: $($loginResp.token)" http://127.0.0.1:8080/api/industries | ConvertFrom-Json
+    $u201 = $indAfterEdit.industries | Where-Object { $_.id -eq 201 }
+    if ($u201.name -ne "Mahul Refinery Updated" -or $u201.penaltyRate -ne 750) { throw "Updated industry data did not persist" }
+
+    $delInd = curl.exe --noproxy '*' -s -X POST -H "X-Session-Token: $($loginResp.token)" -d "id=201" http://127.0.0.1:8080/api/delete-industry | ConvertFrom-Json
+    if (-not $delInd.ok -or $delInd.removedAudits -lt 1) { throw "HTTP delete-industry cascade failed" }
+
+    $delSt = curl.exe --noproxy '*' -s -X POST -H "X-Session-Token: $($loginResp.token)" -d "id=110" http://127.0.0.1:8080/api/delete-station | ConvertFrom-Json
+    if (-not $delSt.ok -or $delSt.removedHistory -lt 1) { throw "HTTP delete-station cascade failed" }
+
+    $reportAfterDel = curl.exe --noproxy '*' -s http://127.0.0.1:8080/api/report | ConvertFrom-Json
+    if ($reportAfterDel.stations.Count -ne 9) { throw "Expected 9 stations after delete, got $($reportAfterDel.stations.Count)" }
+
+    $null = curl.exe --noproxy '*' -s -X POST -H "X-Session-Token: $($loginResp.token)" http://127.0.0.1:8080/api/logout
+    $afterLogoutCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" -X POST -H "X-Session-Token: $($loginResp.token)" http://127.0.0.1:8080/api/industries
+    if ($afterLogoutCode -ne "401") { throw "Expected 401 after logout, got $afterLogoutCode" }
+
+    Write-Host "ALL AUTOMATED TESTS PASSED!"
+} finally {
+    if ($serverProc -ne $null) { Stop-Process -Id $serverProc.Id -Force -ErrorAction SilentlyContinue }
+    Remove-Item Env:DATA_DIR -ErrorAction SilentlyContinue
+    Remove-Item Env:OFFICIAL_PASSWORD -ErrorAction SilentlyContinue
+    if (Test-Path $tempDir) { Remove-Item -Recurse -Force $tempDir -ErrorAction SilentlyContinue }
+    Pop-Location
+}
