@@ -8,8 +8,10 @@
  *   4. Renders interactive Chart.js graphs, health guidance cards, CSV exports, and Official CRUD.
  */
 
-/* In-memory session token (Server.java also sets an HttpOnly cookie on login) */
+/* In-memory session token plus cross-page HttpOnly cookie sync flag */
 let officialSessionToken = null;
+let officialAuthenticated = false;
+function isOfficialActive() { return Boolean(officialSessionToken || officialAuthenticated); }
 let stationsCache = [];
 let alertsCache = [];
 let industriesCache = [];
@@ -837,7 +839,7 @@ function initScrollExperience() {
         entries.forEach(entry => {
             if (entry.isIntersecting) {
                 const id = entry.target.id;
-                document.querySelectorAll('.nav-link, .rail-dot').forEach(link => {
+                document.querySelectorAll('.nav-link[data-target], .rail-dot[data-target]').forEach(link => {
                     link.classList.toggle('active', link.dataset.target === id);
                 });
             }
@@ -845,7 +847,7 @@ function initScrollExperience() {
     }, { threshold: 0, rootMargin: '-28% 0px -56% 0px' });
 
     document.querySelectorAll('section[id]').forEach(sec => spyObs.observe(sec));
-    document.querySelectorAll('.nav-link, .rail-dot').forEach(link => {
+    document.querySelectorAll('.nav-link[data-target], .rail-dot[data-target]').forEach(link => {
         link.addEventListener('click', (e) => scrollToSection(link.dataset.target, e));
     });
 }
@@ -938,8 +940,9 @@ async function apiPost(endpoint, params = {}, signal = null) {
     if (consoleEl && data && (data.ok === false || !res.ok)) consoleEl.classList.remove('hidden');
 
     /* If server restarted and cleared in-memory sessions, revert cleanly to Public Mode */
-    if (res.status === 401 && endpoint !== '/api/login' && officialSessionToken) {
+    if (res.status === 401 && endpoint !== '/api/login' && isOfficialActive()) {
         officialSessionToken = null;
+        officialAuthenticated = false;
         setOfficialMode(false);
         showToast('Official session expired (server restarted). Please log in again.', true);
         const modal = document.getElementById('loginModal');
@@ -1284,7 +1287,7 @@ async function loadStationHistory(targetId = null) {
 
 /* Syncs all stations in the active city filter (chunked in groups of 15 for multi-city scale) */
 async function syncAllMumbaiLive() {
-    if (!officialSessionToken || stationsCache.length === 0) return;
+    if (!isOfficialActive() || stationsCache.length === 0) return;
     const btn = document.getElementById('syncLiveAllBtn');
     const scopeLabel = currentCityFilter === 'ALL' ? 'All Cities' : currentCityFilter;
     btn.disabled = true;
@@ -1473,7 +1476,7 @@ function renderAQITable() {
     filtered.forEach(s => {
         const tr = document.createElement('tr');
         const idSafe = escapeHtml(s.id);
-        const delBtn = officialSessionToken
+        const delBtn = isOfficialActive()
             ? `<button type="button" class="btn btn-danger btn-small" data-action="delete" data-id="${idSafe}">Delete</button>`
             : '';
         tr.innerHTML = `
@@ -1545,6 +1548,12 @@ async function loadReport() {
         const hb = document.getElementById('heroAqiBadge');
         hb.textContent = `${cat} (${avg.toFixed(1)})`;
         hb.className = `badge ${categoryClass(cat)}`;
+
+        const riskEl = document.getElementById('kpiRiskTier');
+        if (riskEl) {
+            const band = AQI_ADVICE_BANDS.find(b => avg <= b.max) || AQI_ADVICE_BANDS[AQI_ADVICE_BANDS.length - 1];
+            riskEl.textContent = `Tier ${band.tier}/6 • ${cat}`;
+        }
 
         const ring = document.getElementById('heroRingProgress');
         const circumference = 414.7;
@@ -1696,13 +1705,36 @@ async function loadDetail(targetId = null, fillEditForm = false) {
     if (chartRows.length > 0) renderPollutantBarChart(chartRows);
 }
 
-async function loadAlerts() {
-    const data = await apiPost('/api/alerts');
+function renderAlertsTable() {
     const tbody = document.getElementById('alertsTableBody');
-    tbody.innerHTML = '';
-    alertsCache = data.alerts || [];
+    if (!tbody) return;
 
-    for (const a of alertsCache) {
+    const searchEl = document.getElementById('alertSearch');
+    const statusEl = document.getElementById('alertStatusFilter');
+    const countEl = document.getElementById('alertsFilterCount');
+    const q = (searchEl ? searchEl.value : '').toLowerCase().trim();
+    const stFilter = statusEl ? statusEl.value : 'ALL';
+
+    const filtered = alertsCache.filter(a => {
+        const matchesText = !q || String(a.industryId).includes(q) ||
+            (a.name || '').toLowerCase().includes(q) || (a.date || '').toLowerCase().includes(q);
+        const matchesStatus = (stFilter === 'ALL') || (a.status === stFilter);
+        return matchesText && matchesStatus;
+    });
+
+    tbody.innerHTML = '';
+    if (countEl) {
+        countEl.textContent = filtered.length === alertsCache.length
+            ? `Showing ${filtered.length} audit record(s)`
+            : `Showing ${filtered.length} of ${alertsCache.length} audit record(s)`;
+    }
+
+    if (filtered.length === 0) {
+        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#94a3b8;">No matching audit records found.</td></tr>';
+        return;
+    }
+
+    for (const a of filtered) {
         const isViol = a.status === 'VIOLATION';
         const tr = document.createElement('tr');
         tr.innerHTML = `
@@ -1715,15 +1747,36 @@ async function loadAlerts() {
         `;
         tbody.appendChild(tr);
     }
+}
 
-    document.getElementById('kpiViolations').textContent = data.violations || 0;
-    document.getElementById('kpiTotalPenalty').textContent =
-        `Total Simulated Penalty: ₹${Number(data.totalPenalty || 0).toFixed(2)}`;
+async function loadAlerts() {
+    const tbody = document.getElementById('alertsTableBody');
+    if (!tbody) return;
+    const data = await apiPost('/api/alerts');
+    alertsCache = data.alerts || [];
+    renderAlertsTable();
+
+    const violEl = document.getElementById('kpiViolations');
+    const penSubEl = document.getElementById('kpiTotalPenalty');
+    const totalEl = document.getElementById('kpiTotalAudits');
+    const clearEl = document.getElementById('kpiClearAudits');
+    const penAmtEl = document.getElementById('kpiPenaltyAmount');
+
+    const violCount = Number(data.violations || 0);
+    const totalPenalty = Number(data.totalPenalty || 0);
+    const clearCount = Math.max(0, alertsCache.length - violCount);
+
+    if (totalEl) totalEl.textContent = alertsCache.length;
+    if (clearEl) clearEl.textContent = `${clearCount} within safe limits (CLEAR)`;
+    if (violEl) violEl.textContent = violCount;
+    if (penAmtEl) penAmtEl.textContent = `₹${totalPenalty.toFixed(0)}`;
+    if (penSubEl) penSubEl.textContent = `Total Simulated Penalty: ₹${totalPenalty.toFixed(2)}`;
 }
 
 /* Loads registered industries into both the Audit dropdown and Edit Industry form */
 async function loadIndustries() {
-    if (!officialSessionToken) return;
+    if (!isOfficialActive()) return;
+    if (!document.getElementById('auditIndSelect') && !document.getElementById('editIndSelect')) return;
     const data = await apiPost('/api/industries');
     industriesCache = data.industries || [];
 
@@ -1761,7 +1814,7 @@ function populateEditIndustryForm() {
 }
 
 async function deleteStation(id) {
-    if (!officialSessionToken) return;
+    if (!isOfficialActive()) return;
     const st = stationsCache.find(s => s.id === String(id));
     const label = st ? `${st.place} (#${id})` : `#${id}`;
     if (!confirm(`Delete station ${label} and all its AQI history from .DAT files?`)) return;
@@ -1787,7 +1840,7 @@ async function deleteStation(id) {
 }
 
 async function deleteSelectedIndustry() {
-    if (!officialSessionToken) return;
+    if (!isOfficialActive()) return;
     const sel = document.getElementById('editIndSelect');
     const id = sel ? sel.value : '';
     if (!id) { showToast('No industrial unit selected.', true); return; }
@@ -1812,14 +1865,18 @@ function setOfficialMode(enabled) {
         el.classList.toggle('hidden', !enabled);
         if (enabled && el.classList.contains('reveal')) el.classList.add('revealed');
     });
-    document.getElementById('loginOpenBtn').classList.toggle('hidden', enabled);
-    document.getElementById('logoutBtn').classList.toggle('hidden', !enabled);
+    const loginBtn = document.getElementById('loginOpenBtn');
+    const logoutBtn = document.getElementById('logoutBtn');
+    if (loginBtn) loginBtn.classList.toggle('hidden', enabled);
+    if (logoutBtn) logoutBtn.classList.toggle('hidden', !enabled);
 
     const badge = document.getElementById('roleBadge');
-    badge.textContent = enabled ? 'Official' : 'Public';
-    badge.className = 'badge ' + (enabled ? 'badge-official' : 'badge-public');
-    renderAQITable();
-    if (!enabled) scrollToSection('homeTab');
+    if (badge) {
+        badge.textContent = enabled ? 'Official' : 'Public';
+        badge.className = 'badge ' + (enabled ? 'badge-official' : 'badge-public');
+    }
+    if (document.getElementById('aqiTableBody')) renderAQITable();
+    if (!enabled && document.getElementById('homeTab')) scrollToSection('homeTab');
 }
 
 /* Responsive Mobile/Tablet Hamburger Navigation Drawer */
@@ -1867,17 +1924,66 @@ async function submitOfficialAction({ endpoint, payload, successMessage, errorFa
     return out;
 }
 
+function bindSharedAuthEvents() {
+    const loginOpenBtn = document.getElementById('loginOpenBtn');
+    const loginCancelBtn = document.getElementById('loginCancelBtn');
+    const logoutBtn = document.getElementById('logoutBtn');
+    const loginForm = document.getElementById('loginForm');
+
+    if (loginOpenBtn) {
+        loginOpenBtn.onclick = () => {
+            document.getElementById('loginModal').classList.remove('hidden');
+            document.getElementById('loginPassword').focus();
+        };
+    }
+    if (loginCancelBtn) {
+        loginCancelBtn.onclick = () => document.getElementById('loginModal').classList.add('hidden');
+    }
+    if (logoutBtn) {
+        logoutBtn.onclick = async () => {
+            await apiPost('/api/logout');
+            officialSessionToken = null;
+            officialAuthenticated = false;
+            setOfficialMode(false);
+            showToast('Logged out to Public Citizen Mode.');
+        };
+    }
+    if (loginForm) {
+        loginForm.addEventListener('submit', async e => {
+            e.preventDefault();
+            const pass = document.getElementById('loginPassword').value.trim();
+            const res = await apiPost('/api/login', { pass });
+            document.getElementById('loginModal').classList.add('hidden');
+            document.getElementById('loginPassword').value = '';
+
+            if (res && res.ok && res.token) {
+                officialSessionToken = res.token;
+                officialAuthenticated = true;
+                setOfficialMode(true);
+                await loadIndustries();
+                const aqiSel = document.getElementById('aqiStationSelect');
+                if (aqiSel && stationsCache.length > 0) loadDetail(aqiSel.value, true);
+                showToast('Official Login verified by C backend! Official controls unlocked.');
+            } else {
+                showToast(res?.error || 'Wrong password! Staying in Public Mode.', true);
+            }
+        });
+    }
+}
+
 function bindDashboardEvents() {
-    const cityFilterEl = document.getElementById('cityFilter');
-    if (cityFilterEl) cityFilterEl.addEventListener('change', e => selectCity(e.target.value));
-    document.getElementById('stationSearch').addEventListener('input', renderAQITable);
-    document.getElementById('categoryFilter').addEventListener('change', renderAQITable);
-    document.getElementById('aqiStationSelect').addEventListener('change', e => loadDetail(e.target.value, true));
-    document.getElementById('detailStationSelect').addEventListener('change', () => loadDetail());
-    document.getElementById('historyStationSelect').addEventListener('change', (e) => {
+    document.getElementById('cityFilter')?.addEventListener('change', e => selectCity(e.target.value));
+    document.getElementById('stationSearch')?.addEventListener('input', renderAQITable);
+    document.getElementById('categoryFilter')?.addEventListener('change', renderAQITable);
+    document.getElementById('aqiStationSelect')?.addEventListener('change', e => loadDetail(e.target.value, true));
+    document.getElementById('detailStationSelect')?.addEventListener('change', () => loadDetail());
+    document.getElementById('historyStationSelect')?.addEventListener('change', (e) => {
         loadApiPastHistory();
         loadStationHistory(e.target.value);
     });
+
+    document.getElementById('alertSearch')?.addEventListener('input', renderAlertsTable);
+    document.getElementById('alertStatusFilter')?.addEventListener('change', renderAlertsTable);
 
     const aqiTableBodyEl = document.getElementById('aqiTableBody');
     if (aqiTableBodyEl) {
@@ -1909,37 +2015,7 @@ function bindDashboardEvents() {
         });
     });
 
-    document.getElementById('loginOpenBtn').onclick = () => {
-        document.getElementById('loginModal').classList.remove('hidden');
-        document.getElementById('loginPassword').focus();
-    };
-    document.getElementById('loginCancelBtn').onclick = () => document.getElementById('loginModal').classList.add('hidden');
-    document.getElementById('logoutBtn').onclick = async () => {
-        await apiPost('/api/logout');
-        officialSessionToken = null;
-        setOfficialMode(false);
-        showToast('Logged out to Public Citizen Mode.');
-    };
-
-    document.getElementById('loginForm').addEventListener('submit', async e => {
-        e.preventDefault();
-        const pass = document.getElementById('loginPassword').value.trim();
-        const res = await apiPost('/api/login', { pass });
-        document.getElementById('loginModal').classList.add('hidden');
-        document.getElementById('loginPassword').value = '';
-
-        if (res && res.ok && res.token) {
-            officialSessionToken = res.token;
-            setOfficialMode(true);
-            await loadIndustries();
-            if (stationsCache.length > 0) loadDetail(document.getElementById('aqiStationSelect').value, true);
-            showToast('Official Login verified by C backend! Official controls unlocked.');
-        } else {
-            showToast(res?.error || 'Wrong password! Staying in Public Mode.', true);
-        }
-    });
-
-    document.getElementById('aqiForm').addEventListener('submit', async e => {
+    document.getElementById('aqiForm')?.addEventListener('submit', async e => {
         e.preventDefault();
         const mode = document.getElementById('aqiModeSelect').value;
         const payload = {
@@ -1961,7 +2037,7 @@ function bindDashboardEvents() {
         });
     });
 
-    document.getElementById('stationForm').addEventListener('submit', async e => {
+    document.getElementById('stationForm')?.addEventListener('submit', async e => {
         e.preventDefault();
         await submitOfficialAction({
             endpoint: '/api/add-station',
@@ -1980,7 +2056,7 @@ function bindDashboardEvents() {
         });
     });
 
-    document.getElementById('industryForm').addEventListener('submit', async e => {
+    document.getElementById('industryForm')?.addEventListener('submit', async e => {
         e.preventDefault();
         const payload = {
             id: document.getElementById('indId').value,
@@ -2001,9 +2077,9 @@ function bindDashboardEvents() {
         });
     });
 
-    document.getElementById('editIndSelect').addEventListener('change', populateEditIndustryForm);
+    document.getElementById('editIndSelect')?.addEventListener('change', populateEditIndustryForm);
 
-    document.getElementById('editIndustryForm').addEventListener('submit', async e => {
+    document.getElementById('editIndustryForm')?.addEventListener('submit', async e => {
         e.preventDefault();
         const payload = {
             id: document.getElementById('editIndSelect').value,
@@ -2021,7 +2097,7 @@ function bindDashboardEvents() {
         });
     });
 
-    document.getElementById('auditForm').addEventListener('submit', async e => {
+    document.getElementById('auditForm')?.addEventListener('submit', async e => {
         e.preventDefault();
         const payload = {
             id: document.getElementById('auditIndSelect').value,
@@ -2040,12 +2116,28 @@ function bindDashboardEvents() {
     });
 }
 
+async function restoreOfficialSession() {
+    try {
+        const res = await fetch('/api/session', { method: 'POST' });
+        const data = await res.json();
+        officialAuthenticated = Boolean(data && data.authenticated);
+        if (officialAuthenticated) {
+            setOfficialMode(true);
+            await loadIndustries();
+        }
+    } catch (_) {}
+}
+
 window.addEventListener('DOMContentLoaded', async () => {
     initFluidSmoke();
     initMobileNav();
-    if (!document.getElementById('aqiTableBody')) return;
+
+    const isDashboardPage = Boolean(document.getElementById('aqiTableBody'));
+    const isIndustryPage = Boolean(document.getElementById('alertsTableBody'));
+    if (!isDashboardPage && !isIndustryPage) return;
 
     initScrollExperience();
+    bindSharedAuthEvents();
     bindDashboardEvents();
 
     const today = todayDDMMYYYY();
@@ -2054,12 +2146,18 @@ window.addEventListener('DOMContentLoaded', async () => {
     if (aqiDateEl && !aqiDateEl.value) aqiDateEl.value = today;
     if (auditDateEl && !auditDateEl.value) auditDateEl.value = today;
 
-    await loadReport();
-    await loadAlerts();
-    if (stationsCache.length > 0) {
-        const firstId = stationsCache[0].id;
-        await loadDetail(firstId);
-        await loadStationHistory(firstId);
-        loadApiPastHistory();
+    await restoreOfficialSession();
+
+    if (isDashboardPage) {
+        await loadReport();
+        if (stationsCache.length > 0) {
+            const firstId = stationsCache[0].id;
+            await loadDetail(firstId);
+            await loadStationHistory(firstId);
+            loadApiPastHistory();
+        }
+    }
+    if (isIndustryPage) {
+        await loadAlerts();
     }
 });

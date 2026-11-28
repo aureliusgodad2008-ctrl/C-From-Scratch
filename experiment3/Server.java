@@ -10,17 +10,22 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.security.MessageDigest;
 import java.security.SecureRandom;
+import java.time.Instant;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
 import java.util.*;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.Executors;
 import java.util.concurrent.TimeUnit;
+import java.util.zip.GZIPOutputStream;
 
 /*
- * Server.java — Zero-Dependency Java 21 HTTP Bridge for Mumbai AQI Auditor
+ * Server.java — Zero-Dependency Java 21 HTTP Bridge for India Multi-City AQI Auditor
  *
  * Role in the 4-Tier Architecture:
- *   1. Serves static frontend assets strictly from ./public/ (prevents exposing .c/.java/.DAT files).
+ *   1. Serves static frontend assets strictly from ./public/ (with GZIP, ETag/304, & Expires caching).
  *   2. Exposes /health for Docker/cloud uptime checks (also supports `java Server --health`).
  *   3. Manages HttpOnly session tokens in memory using SecureRandom after C verifies login.
  *   4. Bridges /api/* requests to the compiled C binary (`aqi_system --json <cmd> ...`) via ProcessBuilder.
@@ -29,6 +34,10 @@ public class Server {
 
     /* Root folder for web assets; StaticHandler rejects paths resolving outside this directory */
     private static final Path PUBLIC_ROOT = Paths.get("public").toAbsolutePath().normalize();
+
+    /* Static caching (24h Expires/max-age for CSS/JS/icons) and minimum size for GZIP compression */
+    private static final long STATIC_MAX_AGE_SEC = 86400L;
+    private static final int GZIP_MIN_BYTES = 512;
 
     /* Maximum allowed POST request body size (64 KB) to prevent memory exhaustion */
     private static final int MAX_BODY_BYTES = 64 * 1024;
@@ -96,6 +105,7 @@ public class Server {
         server.createContext("/api/alerts", new ApiHandler("alerts"));
 
         /* Authentication & Official-only C backend API routes (POST + Session required) */
+        server.createContext("/api/session", new ApiHandler("session"));
         server.createContext("/api/login", new ApiHandler("login"));
         server.createContext("/api/logout", new ApiHandler("logout"));
         server.createContext("/api/industries", new ApiHandler("industries"));
@@ -274,11 +284,45 @@ public class Server {
         return new String(baos.toByteArray(), StandardCharsets.UTF_8);
     }
 
+    private static boolean acceptsGzip(HttpExchange ex) {
+        String enc = ex.getRequestHeaders().getFirst("Accept-Encoding");
+        return enc != null && enc.toLowerCase(Locale.ROOT).contains("gzip");
+    }
+
+    private static byte[] gzipCompress(byte[] raw) throws IOException {
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        try (GZIPOutputStream gz = new GZIPOutputStream(baos)) {
+            gz.write(raw);
+        }
+        return baos.toByteArray();
+    }
+
+    private static String computeETag(byte[] raw, boolean gzipped) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest(raw);
+            StringBuilder hex = new StringBuilder(16);
+            for (int i = 0; i < 8; i++) {
+                hex.append(String.format("%02x", digest[i]));
+            }
+            return "\"" + hex + (gzipped ? "-gzip\"" : "\"");
+        } catch (Exception e) {
+            return "\"" + raw.length + (gzipped ? "-gzip\"" : "\"");
+        }
+    }
+
     private static void sendJson(HttpExchange ex, int status, String json) throws IOException {
-        byte[] respBytes = json.getBytes(StandardCharsets.UTF_8);
+        byte[] rawBytes = json.getBytes(StandardCharsets.UTF_8);
         ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
-        ex.sendResponseHeaders(status, respBytes.length);
-        ex.getResponseBody().write(respBytes);
+        ex.getResponseHeaders().set("Vary", "Accept-Encoding");
+        byte[] outBytes = rawBytes;
+        if (rawBytes.length >= GZIP_MIN_BYTES && acceptsGzip(ex)) {
+            outBytes = gzipCompress(rawBytes);
+            ex.getResponseHeaders().set("Content-Encoding", "gzip");
+        }
+        ex.sendResponseHeaders(status, outBytes.length);
+        try (OutputStream os = ex.getResponseBody()) {
+            os.write(outBytes);
+        }
         ex.close();
     }
 
@@ -387,7 +431,7 @@ public class Server {
         }
     }
 
-    /* Serves static HTML/CSS/JS files strictly inside ./public/ (blocks ../ traversal & source/DAT access) */
+    /* Serves static HTML/CSS/JS files strictly inside ./public/ with GZIP, ETag/304, and Expires headers */
     static class StaticHandler implements HttpHandler {
         public void handle(HttpExchange ex) throws IOException {
             addSecurityHeaders(ex, false);
@@ -404,8 +448,12 @@ public class Server {
                 return;
             }
 
+            boolean isHtml = reqPath.endsWith(".html");
+            boolean isCompressibleText = isHtml || reqPath.endsWith(".css") || reqPath.endsWith(".js")
+                || reqPath.endsWith(".json") || reqPath.endsWith(".svg");
+
             String mime = "text/plain; charset=utf-8";
-            if (reqPath.endsWith(".html")) mime = "text/html; charset=utf-8";
+            if (isHtml) mime = "text/html; charset=utf-8";
             else if (reqPath.endsWith(".css")) mime = "text/css; charset=utf-8";
             else if (reqPath.endsWith(".js")) mime = "application/javascript; charset=utf-8";
             else if (reqPath.endsWith(".json")) mime = "application/json; charset=utf-8";
@@ -413,10 +461,46 @@ public class Server {
             else if (reqPath.endsWith(".png")) mime = "image/png";
             else if (reqPath.endsWith(".ico")) mime = "image/x-icon";
 
-            byte[] bytes = Files.readAllBytes(filePath);
+            byte[] rawBytes = Files.readAllBytes(filePath);
+            boolean useGzip = isCompressibleText && rawBytes.length >= GZIP_MIN_BYTES && acceptsGzip(ex);
+            String etag = computeETag(rawBytes, useGzip);
+
             ex.getResponseHeaders().set("Content-Type", mime);
-            ex.sendResponseHeaders(200, bytes.length);
-            ex.getResponseBody().write(bytes);
+            ex.getResponseHeaders().set("ETag", etag);
+            if (isCompressibleText) {
+                ex.getResponseHeaders().set("Vary", "Accept-Encoding");
+            }
+            if (isHtml) {
+                ex.getResponseHeaders().set("Cache-Control", "no-cache");
+            } else {
+                ex.getResponseHeaders().set("Cache-Control", "public, max-age=" + STATIC_MAX_AGE_SEC);
+                String expiresHttp = DateTimeFormatter.RFC_1123_DATE_TIME
+                    .format(Instant.now().plusSeconds(STATIC_MAX_AGE_SEC).atOffset(ZoneOffset.UTC));
+                ex.getResponseHeaders().set("Expires", expiresHttp);
+            }
+
+            String ifNoneMatch = ex.getRequestHeaders().getFirst("If-None-Match");
+            if (ifNoneMatch != null && (ifNoneMatch.trim().equals(etag) || ifNoneMatch.contains(etag))) {
+                ex.sendResponseHeaders(304, -1);
+                ex.close();
+                return;
+            }
+
+            if ("HEAD".equalsIgnoreCase(ex.getRequestMethod())) {
+                if (useGzip) ex.getResponseHeaders().set("Content-Encoding", "gzip");
+                ex.sendResponseHeaders(200, -1);
+                ex.close();
+                return;
+            }
+
+            byte[] outBytes = useGzip ? gzipCompress(rawBytes) : rawBytes;
+            if (useGzip) {
+                ex.getResponseHeaders().set("Content-Encoding", "gzip");
+            }
+            ex.sendResponseHeaders(200, outBytes.length);
+            try (OutputStream os = ex.getResponseBody()) {
+                os.write(outBytes);
+            }
             ex.close();
         }
     }
@@ -484,7 +568,10 @@ public class Server {
                 Map<String, String> params = parseParams(body.isEmpty() ? query : body);
                 String token = extractSessionToken(ex, params);
 
-                if ("login".equals(action)) {
+                if ("session".equals(action)) {
+                    boolean authenticated = getSessionPassword(token) != null;
+                    response = "{\"ok\":true,\"authenticated\":" + authenticated + "}";
+                } else if ("login".equals(action)) {
                     int[] statusRef = new int[]{200};
                     response = handleLogin(ex, params, statusRef);
                     status = statusRef[0];

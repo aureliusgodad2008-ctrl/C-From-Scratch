@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>India AQI Monitor &amp; Industrial Emission Auditor</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%232563eb'/><text x='50%' y='56%' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold' font-size='22'>AQI</text></svg>">
-    <link rel="stylesheet" href="style.css">
+    <link rel="stylesheet" href="style.css?v=20261129r2">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" integrity="sha384-NrKB+u6Ts6AtkIhwPixiKTzgSKNblyhlk0Sohlgar9UHUBzai/sgnNNWWd291xqt" crossorigin="anonymous"></script>
 </head>
 <body>
@@ -28,11 +28,10 @@
                 <a href="#aqiTab" class="nav-link" data-target="aqiTab">Live AQI</a>
                 <a href="#historyTab" class="nav-link" data-target="historyTab">Trends &amp; History</a>
                 <a href="#detailTab" class="nav-link" data-target="detailTab">Health &amp; Limits</a>
-                <a href="#alertsTab" class="nav-link" data-target="alertsTab">Factory Alerts</a>
+                <a href="industry.html" class="nav-link">Industry Audits</a>
                 <a href="architecture.html" class="nav-link">Architecture</a>
                 <a href="#editAqiTab" class="nav-link official-only hidden" data-target="editAqiTab">Update</a>
-                <a href="#registerTab" class="nav-link official-only hidden" data-target="registerTab">Register</a>
-                <a href="#auditTab" class="nav-link official-only hidden" data-target="auditTab">Audit</a>
+                <a href="#registerTab" class="nav-link official-only hidden" data-target="registerTab">Stations</a>
             </nav>
 
             <div class="role-controls">
@@ -47,14 +46,12 @@
     <!-- Right-Side Floating Quick-Jump Dots -->
     <aside class="side-rail" aria-label="Section Quick Navigation">
         <a href="#homeTab" class="rail-dot active" data-target="homeTab" data-label="Overview"></a>
-        <a href="#aqiTab" class="rail-dot" data-target="aqiTab" data-label="Mumbai Live AQI"></a>
+        <a href="#aqiTab" class="rail-dot" data-target="aqiTab" data-label="Multi-City AQI"></a>
         <a href="#historyTab" class="rail-dot" data-target="historyTab" data-label="Past AQI & Graphs"></a>
         <a href="#detailTab" class="rail-dot" data-target="detailTab" data-label="Health & Limits"></a>
-        <a href="#alertsTab" class="rail-dot" data-target="alertsTab" data-label="Factory Alerts"></a>
         <a href="#scaleTab" class="rail-dot" data-target="scaleTab" data-label="CPCB Scale"></a>
         <a href="#editAqiTab" class="rail-dot official-only hidden" data-target="editAqiTab" data-label="Edit AQI"></a>
-        <a href="#registerTab" class="rail-dot official-only hidden" data-target="registerTab" data-label="Register"></a>
-        <a href="#auditTab" class="rail-dot official-only hidden" data-target="auditTab" data-label="Run Audit"></a>
+        <a href="#registerTab" class="rail-dot official-only hidden" data-target="registerTab" data-label="Register Station"></a>
         <a href="#consoleTab" class="rail-dot" data-target="consoleTab" data-label="C Console"></a>
     </aside>
 
@@ -139,9 +136,9 @@
                     <span class="kpi-sub" id="kpiAboveSafe">CPCB Safe: PM10 &le; 100 | PM2.5 &le; 60</span>
                 </div>
                 <div class="kpi-card glass-card">
-                    <span class="kpi-label">Industrial Violations</span>
-                    <div class="kpi-value" id="kpiViolations">--</div>
-                    <span class="kpi-sub" id="kpiTotalPenalty">Total Penalty: --</span>
+                    <span class="kpi-label">Ambient Health Tier</span>
+                    <div class="kpi-value" id="kpiRiskTier">--</div>
+                    <span class="kpi-sub"><a href="industry.html" class="footer-link">Open Industrial Audits &rarr;</a></span>
                 </div>
             </div>
 
@@ -402,44 +399,10 @@
             </div>
         </section>
 
-        <!-- ==================== SECTION 5: INDUSTRIAL EMISSION ALERTS ==================== -->
-        <section id="alertsTab" class="page-section reveal">
-            <div class="section-header">
-                <span class="section-tag">04 / INDUSTRIAL COMPLIANCE</span>
-                <h2>Industrial Emission Audit Alerts</h2>
-                <p>Public ledger of factory inspections read from <code>AUDIT.DAT</code> and cross-referenced with <code>INDUSTRY.DAT</code>.</p>
-            </div>
-
-            <div class="glass-card card-pad">
-                <div class="toolbar">
-                    <span class="hint">Violations automatically compute total excess units and penalties inside your C backend.</span>
-                    <div class="inline-form">
-                        <button class="btn btn-glass" onclick="exportAlertsCsv()">Export CSV</button>
-                        <button class="btn btn-glass" onclick="loadAlerts()">Refresh Alerts</button>
-                    </div>
-                </div>
-                <div class="table-wrap">
-                    <table class="mobile-cards-table">
-                        <thead>
-                            <tr>
-                                <th>ID</th>
-                                <th>Industrial Unit</th>
-                                <th>Audit Date</th>
-                                <th>Compliance Status</th>
-                                <th>Total Excess</th>
-                                <th>Simulated Penalty</th>
-                            </tr>
-                        </thead>
-                        <tbody id="alertsTableBody"></tbody>
-                    </table>
-                </div>
-            </div>
-        </section>
-
-        <!-- ==================== SECTION 6: CPCB SCALE & OFFICIAL LINKS ==================== -->
+        <!-- ==================== SECTION 5: CPCB SCALE & OFFICIAL LINKS ==================== -->
         <section id="scaleTab" class="page-section reveal">
             <div class="section-header">
-                <span class="section-tag">05 / REFERENCE GUIDE</span>
+                <span class="section-tag">04 / REFERENCE GUIDE</span>
                 <h2>Indian CPCB AQI Scale &amp; Official Portals</h2>
                 <p>Our upgraded C engine computes continuous linear interpolation across all 6 official CPCB categories.</p>
             </div>
@@ -457,8 +420,8 @@
                 <div class="glass-card card-pad">
                     <h3>How Your Full-Stack Architecture Works</h3>
                     <ol class="steps-list">
-                        <li><strong>Live &amp; Historical Data:</strong> Open-Meteo supplies real-time and 30-day Mumbai pollutant history; Officials can also log custom readings.</li>
-                        <li><strong>Upgraded C Engine (<code>test.c</code>):</strong> Performs 6-band CPCB interpolation, enforces validity guards (&ge;3 pollutants, PM present, &ge;16 hrs), tracks trends, and audits factories.</li>
+                        <li><strong>Live &amp; Historical Data:</strong> Open-Meteo supplies real-time and 30-day pollutant history across 48 Indian localities; Officials can also log custom readings.</li>
+                        <li><strong>Upgraded C Engine (<code>test.c</code>):</strong> Performs 6-band CPCB interpolation, enforces validity guards (&ge;3 pollutants, PM present, &ge;16 hrs), tracks trends, and powers the <a href="industry.html" class="footer-link">Industrial Compliance Portal</a>.</li>
                         <li><strong>Binary Persistence:</strong> Stores records in <code>STATIONS.DAT</code>, <code>AQI_DATA.DAT</code>, <code>INDUSTRY.DAT</code>, and <code>AUDIT.DAT</code>.</li>
                     </ol>
                 </div>
@@ -475,7 +438,7 @@
             </div>
         </section>
 
-        <!-- ==================== SECTION 7 (OFFICIAL): EDIT / ADD AQI ==================== -->
+        <!-- ==================== SECTION 6 (OFFICIAL): EDIT / ADD AQI ==================== -->
         <section id="editAqiTab" class="page-section official-only hidden reveal">
             <div class="section-header">
                 <span class="section-tag tag-official">OFFICIAL / AQI UPDATE</span>
@@ -521,97 +484,28 @@
             </div>
         </section>
 
-        <!-- ==================== SECTION 8 (OFFICIAL): REGISTER ==================== -->
+        <!-- ==================== SECTION 7 (OFFICIAL): REGISTER MONITORING STATION ==================== -->
         <section id="registerTab" class="page-section official-only hidden reveal">
             <div class="section-header">
-                <span class="section-tag tag-official">OFFICIAL / REGISTRY</span>
-                <h2>Register New Station or Industrial Unit</h2>
-                <p>Permanently append new Mumbai monitoring stations to <code>STATIONS.DAT</code> or factories to <code>INDUSTRY.DAT</code>.</p>
-            </div>
-
-            <div class="two-col">
-                <div class="glass-card card-pad">
-                    <h3>Register Air Monitoring Station</h3>
-                    <form id="stationForm" class="form-stack">
-                        <label>New Station ID <input type="number" id="stId" placeholder="e.g. 131" required></label>
-                        <label>Station / Locality Name <input type="text" id="stName" placeholder="e.g. Powai" required></label>
-                        <label>City <input type="text" id="stCity" value="Mumbai" placeholder="e.g. Mumbai, Delhi, Pune" required></label>
-                        <button type="submit" class="btn btn-primary">Save to STATIONS.DAT</button>
-                    </form>
-                </div>
-
-                <div class="glass-card card-pad">
-                    <h3>Register Industrial Unit</h3>
-                    <form id="industryForm" class="form-stack">
-                        <label>New Industry ID <input type="number" id="indId" placeholder="e.g. 204" required></label>
-                        <label>Industry Name <input type="text" id="indName" placeholder="e.g. Trombay Textiles" required></label>
-                        <label>Industrial Zone <input type="text" id="indZone" placeholder="e.g. Chembur MIDC" required></label>
-                        <div class="mini-grid">
-                            <label>PM10 Lim <input type="number" step="0.1" id="l0" value="100" required></label>
-                            <label>PM2.5 Lim <input type="number" step="0.1" id="l1" value="60" required></label>
-                            <label>SO2 Lim <input type="number" step="0.1" id="l2" value="80" required></label>
-                            <label>NO2 Lim <input type="number" step="0.1" id="l3" value="80" required></label>
-                            <label>CO Lim <input type="number" step="0.1" id="l4" value="2.0" required></label>
-                            <label>Penalty/Unit <input type="number" step="0.1" id="indRate" value="500" required></label>
-                        </div>
-                        <button type="submit" class="btn btn-primary">Save to INDUSTRY.DAT</button>
-                    </form>
-                </div>
-            </div>
-
-            <div class="glass-card card-pad" style="margin-top: 20px;">
-                <div class="toolbar">
-                    <h3>Update or Delete Existing Industrial Unit</h3>
-                    <button type="button" class="btn btn-danger btn-sm" onclick="deleteSelectedIndustry()">Delete Selected Industry</button>
-                </div>
-                <form id="editIndustryForm" class="form-grid">
-                    <label>Select Industry
-                        <select id="editIndSelect" required></select>
-                    </label>
-                    <label>Updated Name <input type="text" id="editIndName" required></label>
-                    <label>Updated Zone <input type="text" id="editIndZone" required></label>
-                    <label>PM10 Lim <input type="number" step="0.1" id="el0" required></label>
-                    <label>PM2.5 Lim <input type="number" step="0.1" id="el1" required></label>
-                    <label>SO2 Lim <input type="number" step="0.1" id="el2" required></label>
-                    <label>NO2 Lim <input type="number" step="0.1" id="el3" required></label>
-                    <label>CO Lim <input type="number" step="0.1" id="el4" required></label>
-                    <label>Penalty/Unit <input type="number" step="0.1" id="editIndRate" required></label>
-                    <div class="full-width">
-                        <button type="submit" class="btn btn-primary">Update Industry in INDUSTRY.DAT</button>
-                    </div>
-                </form>
-            </div>
-        </section>
-
-        <!-- ==================== SECTION 9 (OFFICIAL): RUN FACTORY AUDIT ==================== -->
-        <section id="auditTab" class="page-section official-only hidden reveal">
-            <div class="section-header">
-                <span class="section-tag tag-official">OFFICIAL / EMISSION AUDIT</span>
-                <h2>Run Industrial Emission Audit</h2>
-                <p>Compare measured stack emissions against registered limits to detect violations and log penalties in <code>AUDIT.DAT</code>.</p>
+                <span class="section-tag tag-official">OFFICIAL / STATION REGISTRY</span>
+                <h2>Register New Monitoring Station</h2>
+                <p>Permanently append new Indian city monitoring stations to <code>STATIONS.DAT</code>. To manage factories or emission audits, open <a href="industry.html" class="footer-link">Industry Audits &rarr;</a>.</p>
             </div>
 
             <div class="glass-card card-pad">
-                <form id="auditForm" class="form-grid">
-                    <label>Industrial Unit
-                        <select id="auditIndSelect" required></select>
-                    </label>
-                    <label>Audit Date (DD-MM-YYYY)
-                        <input type="text" id="auditDate" placeholder="DD-MM-YYYY" required>
-                    </label>
-                    <label>Measured PM10 <input type="number" step="0.1" id="m0" value="120" required></label>
-                    <label>Measured PM2.5 <input type="number" step="0.1" id="m1" value="65" required></label>
-                    <label>Measured SO2 <input type="number" step="0.1" id="m2" value="75" required></label>
-                    <label>Measured NO2 <input type="number" step="0.1" id="m3" value="70" required></label>
-                    <label>Measured CO <input type="number" step="0.1" id="m4" value="1.5" required></label>
+                <h3>Register Air Monitoring Station</h3>
+                <form id="stationForm" class="form-grid" style="margin-top: 10px;">
+                    <label>New Station ID <input type="number" id="stId" placeholder="e.g. 149" required></label>
+                    <label>Station / Locality Name <input type="text" id="stName" placeholder="e.g. Bandra West" required></label>
+                    <label>City <input type="text" id="stCity" value="Mumbai" placeholder="e.g. Mumbai, Delhi, Pune" required></label>
                     <div class="full-width">
-                        <button type="submit" class="btn btn-primary">Submit Audit to C Backend</button>
+                        <button type="submit" class="btn btn-primary">Save to STATIONS.DAT</button>
                     </div>
                 </form>
             </div>
         </section>
 
-        <!-- ==================== SECTION 10: LIVE C BACKEND CONSOLE ==================== -->
+        <!-- ==================== SECTION 8: LIVE C BACKEND CONSOLE ==================== -->
         <section id="consoleTab" class="page-section reveal">
             <div class="glass-card card-pad console-card">
                 <div class="card-header">
@@ -631,7 +525,7 @@
     <div id="loginModal" class="modal hidden">
         <div class="modal-box glass-card">
             <h2>Official / Municipal Login</h2>
-            <p class="hint">Verified directly by the C backend via <code>OFFICIAL_PASSWORD</code>.</p>
+            <p class="hint">Verified directly by the C backend via <code>OFFICIAL_PASSWORD</code> (stays signed in across pages).</p>
             <form id="loginForm" class="form-stack">
                 <label>Official Password
                     <input type="password" id="loginPassword" placeholder="Enter official password" autocomplete="current-password" required>
@@ -644,6 +538,6 @@
         </div>
     </div>
 
-    <script src="script.js"></script>
+    <script src="script.js?v=20261129r2"></script>
 </body>
 </html>

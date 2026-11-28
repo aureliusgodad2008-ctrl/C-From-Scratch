@@ -66,6 +66,27 @@ try {
     $archCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" http://127.0.0.1:8080/architecture.html
     if ($archCode -ne "200") { throw "Expected /architecture.html 200, got $archCode" }
 
+    $indPageCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" http://127.0.0.1:8080/industry.html
+    if ($indPageCode -ne "200") { throw "Expected /industry.html 200, got $indPageCode" }
+
+    $cssHeaders = (curl.exe --noproxy '*' -s -D - -o nul "http://127.0.0.1:8080/style.css?v=20261129r2") -join "`n"
+    if ($cssHeaders -notmatch "Cache-Control:\s*public,\s*max-age=86400") { throw "Missing max-age=86400 header on CSS" }
+    if ($cssHeaders -notmatch "Expires:") { throw "Missing Expires header on CSS" }
+    if ($cssHeaders -notmatch "Vary:\s*Accept-Encoding") { throw "Missing Vary: Accept-Encoding header on CSS" }
+    if ($cssHeaders -notmatch 'ETag:\s*"([^"]+)"') { throw "Missing ETag header on CSS" }
+    $etagRaw = $Matches[1]
+    $ifNoneHdr = 'If-None-Match: \"' + $etagRaw + '\"'
+    $notModCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" -H $ifNoneHdr "http://127.0.0.1:8080/style.css?v=20261129r2"
+    if ($notModCode -ne "304") { throw "Expected 304 Not Modified for matching ETag, got $notModCode" }
+
+    $gzipStaticHeaders = (curl.exe --noproxy '*' -s -D - -o nul -H "Accept-Encoding: gzip" "http://127.0.0.1:8080/script.js?v=20261129r2") -join "`n"
+    if ($gzipStaticHeaders -notmatch "Content-Encoding:\s*gzip") { throw "Expected Content-Encoding: gzip on script.js" }
+
+    $gzipApiHeaders = (curl.exe --noproxy '*' -s -D - -o nul -H "Accept-Encoding: gzip" -X POST http://127.0.0.1:8080/api/report) -join "`n"
+    if ($gzipApiHeaders -notmatch "Content-Encoding:\s*gzip") { throw "Expected Content-Encoding: gzip on /api/report" }
+    $gzipReport = curl.exe --noproxy '*' --compressed -s -X POST http://127.0.0.1:8080/api/report | ConvertFrom-Json
+    if ($gzipReport.stations.Count -ne 48) { throw "Gzipped /api/report JSON parse failed" }
+
     $srcCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" http://127.0.0.1:8080/test.c
     if ($srcCode -ne "404") { throw "Expected /test.c 404, got $srcCode" }
 
@@ -75,11 +96,18 @@ try {
     $unauthIndCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" -X POST http://127.0.0.1:8080/api/industries
     if ($unauthIndCode -ne "401") { throw "Expected unauth /api/industries 401, got $unauthIndCode" }
 
+    $cookieFile = Join-Path $tempDir "cookies.txt"
+    $sessBefore = curl.exe --noproxy '*' -s http://127.0.0.1:8080/api/session | ConvertFrom-Json
+    if ($sessBefore.authenticated -ne $false) { throw "Expected unauthenticated /api/session=false" }
+
     $badLoginCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" -X POST -d "pass=WRONG" http://127.0.0.1:8080/api/login
     if ($badLoginCode -ne "401") { throw "Expected wrong login 401, got $badLoginCode" }
 
-    $loginResp = curl.exe --noproxy '*' -s -X POST --data-urlencode "pass=TEST PASS 2026" http://127.0.0.1:8080/api/login | ConvertFrom-Json
+    $loginResp = curl.exe --noproxy '*' -s -c $cookieFile -X POST --data-urlencode "pass=TEST PASS 2026" http://127.0.0.1:8080/api/login | ConvertFrom-Json
     if (-not $loginResp.ok -or [string]::IsNullOrEmpty($loginResp.token)) { throw "Valid login failed" }
+
+    $sessCookieCheck = curl.exe --noproxy '*' -s -b $cookieFile http://127.0.0.1:8080/api/session | ConvertFrom-Json
+    if ($sessCookieCheck.authenticated -ne $true) { throw "Expected /api/session=true via HttpOnly cookie" }
 
     $indResp = curl.exe --noproxy '*' -s -X POST -H "X-Session-Token: $($loginResp.token)" http://127.0.0.1:8080/api/industries | ConvertFrom-Json
     if (-not $indResp.ok -or $indResp.industries.Count -ne 8) { throw "Expected 8 seeded industries, got $($indResp.industries.Count)" }
