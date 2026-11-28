@@ -1,0 +1,12 @@
+# Compiled binaries & class files
+*.exe
+*.class
+aqi_system
+
+# Editor & OS files
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Scratch / unused folders
+balh/

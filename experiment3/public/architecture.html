@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tech Stack &amp; System Architecture — Mumbai AQI Auditor</title>
+    <link rel="stylesheet" href="style.css">
+</head>
+<body>
+    <canvas id="fluidSmokeCanvas" class="smoke-canvas" aria-hidden="true"></canvas>
+
+    <header class="topbar">
+        <div class="topbar-inner">
+            <a href="/" class="brand">
+                <div class="brand-emblem">AQI</div>
+                <div>
+                    <h1>System Architecture</h1>
+                    <p class="subtitle">Tech Stack &amp; Backend Pipeline</p>
+                </div>
+            </a>
+            <div class="role-controls">
+                <a href="/" class="btn btn-primary btn-sm">&larr; Back to Live Dashboard</a>
+            </div>
+        </div>
+    </header>
+
+    <main class="container main-flow arch-page">
+        <!-- Hero Intro -->
+        <section class="arch-hero reveal revealed">
+            <span class="pill-label">ENGINEERING &amp; ARCHITECTURE DOCUMENTATION</span>
+            <h2>How Everything Connects Together</h2>
+            <p class="hero-desc">
+                This project pairs a pure <strong>C programming backend (<code>test.c</code>)</strong> with a modern
+                interactive web frontend using a zero-dependency <strong>Java HTTP Bridge</strong>, binary database files,
+                custom WebGL2 shaders, and keyless live atmospheric telemetry.
+            </p>
+        </section>
+
+        <!-- 4-Tier Visual Pipeline Diagram -->
+        <section class="glass-card card-pad mb-20">
+            <span class="section-tag">01 / END-TO-END DATA FLOW</span>
+            <h3 class="mb-12">Four-Tier Execution Pipeline</h3>
+            <div class="pipeline-grid">
+                <div class="pipe-node">
+                    <span class="pipe-step">TIER 1 &bull; TELEMETRY</span>
+                    <h4>Open-Meteo CAMS API</h4>
+                    <p>Supplies keyless live &amp; 30-day hourly pollutant data (PM10, PM2.5, NO2, O3, CO, SO2, NH3) for Mumbai GPS coordinates.</p>
+                </div>
+                <div class="pipe-arrow">&rarr;</div>
+                <div class="pipe-node">
+                    <span class="pipe-step">TIER 2 &bull; FRONTEND UI</span>
+                    <h4>HTML5 + CSS3 + JS</h4>
+                    <p>Renders glassmorphic UI, custom WebGL2 fluid smoke, Chart.js graphs, health guidance, and calls local <code>/api/*</code> endpoints.</p>
+                </div>
+                <div class="pipe-arrow">&rarr;</div>
+                <div class="pipe-node">
+                    <span class="pipe-step">TIER 3 &bull; BRIDGE SERVER</span>
+                    <h4>Java 21 <code>HttpServer</code></h4>
+                    <p>Serves static pages on port <code>8080</code> and executes <code>aqi_system.exe</code> via <code>ProcessBuilder</code>, piping menu inputs over stdin/stdout.</p>
+                </div>
+                <div class="pipe-arrow">&rarr;</div>
+                <div class="pipe-node">
+                    <span class="pipe-step">TIER 4 &bull; CORE ENGINE</span>
+                    <h4>Compiled C + <code>.DAT</code> Files</h4>
+                    <p>Runs 6-band CPCB linear interpolation, enforces validity rules, audits factory violations, and persists structs to 4 binary files.</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- Tech Stack Breakdown Cards -->
+        <section class="mb-20">
+            <div class="section-header">
+                <span class="section-tag">02 / TECHNOLOGY STACK</span>
+                <h2>Core Technologies &amp; Their Exact Roles</h2>
+            </div>
+            <div class="stack-grid">
+                <div class="glass-card card-pad stack-card">
+                    <span class="stack-badge">BACKEND ENGINE</span>
+                    <h3>C (GCC / MinGW) — <code>test.c</code></h3>
+                    <p>Performs all business logic: 6-band CPCB sub-index linear interpolation (0&ndash;500), validity guards (&ge;3 pollutants, PM present, &ge;16 hrs), city hotspot analytics, historical trend detection, password verification via <code>strcmp()</code>, and industrial excess penalty computation.</p>
+                </div>
+                <div class="glass-card card-pad stack-card">
+                    <span class="stack-badge">PERSISTENCE LAYER</span>
+                    <h3>Binary File Database (<code>.DAT</code>)</h3>
+                    <p>Four fixed-size C struct binary tables using <code>fread()</code> &amp; <code>fwrite()</code>: <code>STATIONS.DAT</code> (AirStation), <code>AQI_DATA.DAT</code> (AQIRecord), <code>INDUSTRY.DAT</code> (IndustryUnit), and <code>AUDIT.DAT</code> (AuditRecord).</p>
+                </div>
+                <div class="glass-card card-pad stack-card">
+                    <span class="stack-badge">MIDDLEWARE BRIDGE</span>
+                    <h3>Java 21 — <code>Server.java</code></h3>
+                    <p>Uses JDK's built-in <code>com.sun.net.httpserver.HttpServer</code> with zero third-party frameworks. Translates browser HTTP POST requests into synchronized <code>aqi_system.exe</code> invocations and batches all 10 live station syncs in a single process run.</p>
+                </div>
+                <div class="glass-card card-pad stack-card">
+                    <span class="stack-badge">FRONTEND &amp; VISUALS</span>
+                    <h3>HTML5, CSS3, Vanilla JS &amp; WebGL2</h3>
+                    <p>Single-page smooth scrolling with IntersectionObserver scroll-spy, a custom zero-watermark Navier-Stokes GLSL fluid smoke shader, SVG ring gauge, and interactive <strong>Chart.js</strong> visualizations.</p>
+                </div>
+                <div class="glass-card card-pad stack-card">
+                    <span class="stack-badge">EXTERNAL DATA SOURCE</span>
+                    <h3>Open-Meteo Air Quality API</h3>
+                    <p>Keyless open-data JSON API powered by Copernicus Atmosphere Monitoring Service (CAMS). Converts Carbon Monoxide from &mu;g/m&sup3; to CPCB's mg/m&sup3; standard before piping into the C engine.</p>
+                </div>
+                <div class="glass-card card-pad stack-card">
+                    <span class="stack-badge">GOVERNANCE DESIGN</span>
+                    <h3>Tamper-Resistant Role Separation</h3>
+                    <p>Public ambient AQI stations are auto-synced directly from live atmospheric telemetry so officials cannot fabricate public AQI figures. Official Mode (<code>AIR2026</code>) focuses strictly on factory registration and emission violation audits.</p>
+                </div>
+            </div>
+        </section>
+
+        <!-- Binary Struct Schema Table -->
+        <section class="glass-card card-pad mb-20">
+            <span class="section-tag">03 / BINARY DATABASE SCHEMA</span>
+            <h3 class="mb-12">C Structures Mapped to Local Binary Files</h3>
+            <div class="table-wrap">
+                <table>
+                    <thead>
+                        <tr>
+                            <th>Binary File</th>
+                            <th>C Struct Name</th>
+                            <th>Key Fields Stored</th>
+                            <th>C File Operations</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td><code>STATIONS.DAT</code></td>
+                            <td><code>AirStation</code></td>
+                            <td><code>stationID</code>, <code>stationName[30]</code>, <code>city[25]</code></td>
+                            <td><code>wb</code> (init), <code>rb</code> (lookup)</td>
+                        </tr>
+                        <tr>
+                            <td><code>AQI_DATA.DAT</code></td>
+                            <td><code>AQIRecord</code></td>
+                            <td><code>stationID</code>, <code>date</code>, <code>pollutants[8]</code>, <code>subIndex[8]</code>, <code>aqi</code>, <code>responsible</code></td>
+                            <td><code>rb</code> (history/latest), <code>wb</code> (live sync update)</td>
+                        </tr>
+                        <tr>
+                            <td><code>INDUSTRY.DAT</code></td>
+                            <td><code>IndustryUnit</code></td>
+                            <td><code>industryID</code>, <code>industryName</code>, <code>zone</code>, <code>limits[5]</code>, <code>penaltyRate</code></td>
+                            <td><code>ab</code> (register), <code>rb</code> (audit lookup)</td>
+                        </tr>
+                        <tr>
+                            <td><code>AUDIT.DAT</code></td>
+                            <td><code>AuditRecord</code></td>
+                            <td><code>industryID</code>, <code>date</code>, <code>measured[5]</code>, <code>violation</code>, <code>totalExcess</code>, <code>simulatedPenalty</code></td>
+                            <td><code>ab</code> (log audit), <code>rb</code> (alerts ledger)</td>
+                        </tr>
+                    </tbody>
+                </table>
+            </div>
+        </section>
+
+        <!-- Live C Backend Execution Proof Console -->
+        <section class="glass-card card-pad console-card">
+            <div class="card-header">
+                <div>
+                    <span class="section-tag">04 / LIVE C BACKEND VERIFICATION</span>
+                    <h3>Interactive <code>aqi_system.exe</code> stdout Inspector</h3>
+                    <p class="hint">Click any button below to execute your compiled C binary live through <code>Server.java</code> and inspect its raw terminal output.</p>
+                </div>
+                <div class="inline-form">
+                    <button class="btn btn-primary btn-sm" onclick="testC('/api/report')">Run viewAQIReport()</button>
+                    <button class="btn btn-glass btn-sm" onclick="testC('/api/history', {id:'101'})">Run viewStationHistory(101)</button>
+                    <button class="btn btn-glass btn-sm" onclick="testC('/api/alerts')">Run viewAuditAlerts()</button>
+                </div>
+            </div>
+            <pre id="archConsole">Click a button above to run a live command against aqi_system.exe...</pre>
+        </section>
+    </main>
+
+    <script>
+        async function testC(endpoint, params = {}) {
+            const box = document.getElementById('archConsole');
+            box.textContent = 'Executing aqi_system.exe via Java bridge...';
+            try {
+                const res = await fetch(endpoint, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: new URLSearchParams(params).toString()
+                });
+                box.textContent = await res.text();
+            } catch (e) {
+                box.textContent = 'Error contacting Server.java on port 8080.';
+            }
+        }
+        window.addEventListener('DOMContentLoaded', () => testC('/api/report'));
+    </script>
+    <script src="script.js"></script>
+</body>
+</html>
