@@ -50,20 +50,21 @@ public class Server {
         return unixExe.getAbsolutePath();
     }
 
-    private static synchronized String runCBackend(String stdinData) throws Exception {
+    private static synchronized String runCJson(String... args) throws Exception {
         File exe = new File(getExecutablePath());
         if (!exe.exists()) {
-            return "ERROR: Compiled C executable not found. Run 'gcc test.c -o aqi_system' first.";
+            return "{\"ok\":false,\"error\":\"Compiled C executable not found. Run 'gcc test.c -o aqi_system' first.\"}";
         }
 
-        ProcessBuilder pb = new ProcessBuilder(exe.getAbsolutePath());
+        List<String> cmd = new ArrayList<>();
+        cmd.add(exe.getAbsolutePath());
+        cmd.add("--json");
+        Collections.addAll(cmd, args);
+
+        ProcessBuilder pb = new ProcessBuilder(cmd);
         pb.redirectErrorStream(true);
         Process proc = pb.start();
-
-        OutputStream os = proc.getOutputStream();
-        os.write(stdinData.getBytes(StandardCharsets.UTF_8));
-        os.flush();
-        os.close();
+        proc.getOutputStream().close();
 
         final StringBuilder out = new StringBuilder();
         Thread reader = new Thread(new Runnable() {
@@ -83,10 +84,10 @@ public class Server {
         boolean finished = proc.waitFor(5, TimeUnit.SECONDS);
         if (!finished) {
             proc.destroyForcibly();
-            out.append("\n[Backend Warning: Process timed out and was stopped]\n");
+            return "{\"ok\":false,\"error\":\"Backend process timed out.\"}";
         }
         reader.join(500);
-        return out.toString();
+        return out.toString().trim();
     }
 
     private static String cleanLine(String s) {
@@ -182,11 +183,12 @@ public class Server {
                 response = dispatch(params);
             } catch (Exception e) {
                 status = 500;
-                response = "ERROR: " + e.getMessage();
+                String msg = e.getMessage() == null ? "Server error" : e.getMessage().replace("\"", "'");
+                response = "{\"ok\":false,\"error\":\"" + msg + "\"}";
             }
 
             byte[] respBytes = response.getBytes(StandardCharsets.UTF_8);
-            ex.getResponseHeaders().set("Content-Type", "text/plain; charset=utf-8");
+            ex.getResponseHeaders().set("Content-Type", "application/json; charset=utf-8");
             ex.sendResponseHeaders(status, respBytes.length);
             ex.getResponseBody().write(respBytes);
             ex.close();
@@ -197,49 +199,35 @@ public class Server {
 
             switch (action) {
                 case "report":
-                    return runCBackend("2\n1\n5\n3\n");
+                    return runCJson("report");
 
-                case "detail": {
-                    String id = cleanNum(p.get("id"), "-1");
-                    return runCBackend("2\n2\n" + id + "\n5\n3\n");
-                }
+                case "detail":
+                    return runCJson("detail", cleanNum(p.get("id"), "-1"));
 
                 case "alerts":
-                    return runCBackend("2\n3\n5\n3\n");
+                    return runCJson("alerts");
 
-                case "history": {
-                    String id = cleanNum(p.get("id"), "-1");
-                    return runCBackend("2\n4\n" + id + "\n5\n3\n");
-                }
+                case "history":
+                    return runCJson("history", cleanNum(p.get("id"), "-1"));
 
-                case "login": {
-                    String out = runCBackend("1\n" + pass + "\n10\n5\n3\n");
-                    if (out.contains("OFFICIAL / GOVT DASHBOARD") && !out.contains("Wrong password!")) {
-                        return "LOGIN_OK\n" + out;
-                    }
-                    return "LOGIN_FAIL\n" + out;
-                }
+                case "login":
+                    return runCJson("login", pass);
 
                 case "industries":
-                    return runCBackend("1\n" + pass + "\n7\n-999\n10\n5\n3\n");
+                    return runCJson("industries", pass);
 
                 case "edit-aqi":
                 case "add-aqi": {
-                    String menuOpt = action.equals("edit-aqi") ? "3" : "4";
-                    String id = cleanNum(p.get("id"), "-1");
-                    String date = cleanToken(p.get("date"), "24-11-2026");
-                    String hours = cleanNum(p.get("hours"), "24");
-                    StringBuilder sb = new StringBuilder();
-                    sb.append("1\n").append(pass).append("\n")
-                      .append(menuOpt).append("\n")
-                      .append(id).append("\n")
-                      .append(date).append("\n")
-                      .append(hours).append("\n");
+                    List<String> args = new ArrayList<>();
+                    args.add(action);
+                    args.add(pass);
+                    args.add(cleanNum(p.get("id"), "-1"));
+                    args.add(cleanToken(p.get("date"), "24-11-2026"));
+                    args.add(cleanNum(p.get("hours"), "24"));
                     for (int i = 0; i < 8; i++) {
-                        sb.append(cleanNum(p.get("p" + i), "-1")).append("\n");
+                        args.add(cleanNum(p.get("p" + i), "-1"));
                     }
-                    sb.append("10\n3\n");
-                    return runCBackend(sb.toString());
+                    return runCJson(args.toArray(new String[0]));
                 }
 
                 case "add-station": {
@@ -247,14 +235,9 @@ public class Server {
                     String name = cleanLine(p.get("name"));
                     String city = cleanLine(p.get("city"));
                     if (name.isEmpty() || city.isEmpty()) {
-                        return "Error: Station name and city are required.";
+                        return "{\"ok\":false,\"error\":\"Station name and city are required.\"}";
                     }
-                    String check = runCBackend("2\n2\n-999\n5\n3\n");
-                    if (check.contains("[" + id + ":")) {
-                        return "Error: Station ID already exists.";
-                    }
-                    String input = "1\n" + pass + "\n5\n" + id + "\n" + name + "\n" + city + "\n10\n3\n";
-                    return runCBackend(input);
+                    return runCJson("add-station", pass, id, name, city);
                 }
 
                 case "add-industry": {
@@ -263,40 +246,35 @@ public class Server {
                     String zone = cleanLine(p.get("zone"));
                     String rate = cleanNum(p.get("rate"), "500");
                     if (name.isEmpty() || zone.isEmpty()) {
-                        return "Error: Industry name and zone are required.";
+                        return "{\"ok\":false,\"error\":\"Industry name and zone are required.\"}";
                     }
-                    String check = runCBackend("1\n" + pass + "\n7\n-999\n10\n5\n3\n");
-                    if (check.contains("[" + id + ":")) {
-                        return "Error: Industry ID already exists.";
-                    }
-                    StringBuilder sb = new StringBuilder();
-                    sb.append("1\n").append(pass).append("\n6\n")
-                      .append(id).append("\n")
-                      .append(name).append("\n")
-                      .append(zone).append("\n");
+                    List<String> args = new ArrayList<>();
+                    args.add("add-industry");
+                    args.add(pass);
+                    args.add(id);
+                    args.add(name);
+                    args.add(zone);
                     for (int i = 0; i < 5; i++) {
-                        sb.append(cleanNum(p.get("l" + i), "100")).append("\n");
+                        args.add(cleanNum(p.get("l" + i), "100"));
                     }
-                    sb.append(rate).append("\n10\n3\n");
-                    return runCBackend(sb.toString());
+                    args.add(rate);
+                    return runCJson(args.toArray(new String[0]));
                 }
 
                 case "audit": {
-                    String id = cleanNum(p.get("id"), "-1");
-                    String date = cleanToken(p.get("date"), "24-11-2026");
-                    StringBuilder sb = new StringBuilder();
-                    sb.append("1\n").append(pass).append("\n7\n")
-                      .append(id).append("\n")
-                      .append(date).append("\n");
+                    List<String> args = new ArrayList<>();
+                    args.add("audit");
+                    args.add(pass);
+                    args.add(cleanNum(p.get("id"), "-1"));
+                    args.add(cleanToken(p.get("date"), "24-11-2026"));
                     for (int i = 0; i < 5; i++) {
-                        sb.append(cleanNum(p.get("m" + i), "0")).append("\n");
+                        args.add(cleanNum(p.get("m" + i), "0"));
                     }
-                    sb.append("10\n3\n");
-                    return runCBackend(sb.toString());
+                    return runCJson(args.toArray(new String[0]));
                 }
 
                 default:
-                    return "Unknown action.";
+                    return "{\"ok\":false,\"error\":\"Unknown action.\"}";
             }
         }
     }

@@ -633,9 +633,16 @@ async function apiPost(endpoint, params = {}) {
     });
     const text = await res.text();
     const consoleEl = document.getElementById('rawConsole');
-    consoleEl.textContent = text;
-    if (text.startsWith('ERROR:')) consoleEl.classList.remove('hidden');
-    return text;
+    let data;
+    try {
+        data = JSON.parse(text);
+        consoleEl.textContent = JSON.stringify(data, null, 2);
+    } catch (e) {
+        consoleEl.textContent = text;
+        data = { ok: false, error: text || `HTTP ${res.status}` };
+    }
+    if (data && (data.ok === false || !res.ok)) consoleEl.classList.remove('hidden');
+    return data;
 }
 
 function showToast(msg, isError = false) {
@@ -901,36 +908,36 @@ async function loadStationHistory(targetId = null) {
     const id = targetId || document.getElementById('historyStationSelect').value;
     if (!id) return;
 
-    const text = await apiPost('/api/history', { id });
+    const data = await apiPost('/api/history', { id });
     const tbody = document.getElementById('cHistoryTableBody');
     const summaryEl = document.getElementById('cHistorySummary');
     tbody.innerHTML = '';
 
-    if (text.trim() === '404 Not Found') {
-        summaryEl.textContent = 'Run "javac Server.java" and restart "java Server" so /api/history is active.';
-        tbody.innerHTML = '<tr><td colspan="6" style="text-align:center;color:#f87171;">Server.java needs to be recompiled &amp; restarted to load C history.</td></tr>';
+    if (data.error) {
+        summaryEl.textContent = data.error;
+        tbody.innerHTML = `<tr><td colspan="6" style="text-align:center;color:#f87171;">${data.error}</td></tr>`;
         return;
     }
 
-    const lines = text.split('\n');
-    for (const raw of lines) {
-        const line = raw.trim();
-        const m = line.match(/^(\S+)\s+(-?\d+\.\d+)\s+(-?\d+\.\d+)\s+(\d+|N\/A)\s+(Good|Satisfactory|Moderate|Poor|Very Poor|Severe|Insufficient)\s+(\S+)$/);
-        if (m) {
-            const tr = document.createElement('tr');
-            tr.innerHTML = `
-                <td><strong>${m[1]}</strong></td>
-                <td>${m[2]}</td>
-                <td>${m[3]}</td>
-                <td><strong>${m[4]}</strong></td>
-                <td><span class="badge ${categoryClass(m[5])}">${m[5]}</span></td>
-                <td>${m[6]}</td>
-            `;
-            tbody.appendChild(tr);
-        }
-        if (line.startsWith('History Summary:')) {
-            summaryEl.textContent = line;
-        }
+    const records = data.records || [];
+    for (const r of records) {
+        const tr = document.createElement('tr');
+        const aqiDisplay = (r.aqi === null || r.aqi === undefined) ? 'N/A' : r.aqi;
+        tr.innerHTML = `
+            <td><strong>${r.date}</strong></td>
+            <td>${Number(r.pm10).toFixed(1)}</td>
+            <td>${Number(r.pm25).toFixed(1)}</td>
+            <td><strong>${aqiDisplay}</strong></td>
+            <td><span class="badge ${categoryClass(r.category)}">${r.category}</span></td>
+            <td>${r.culprit}</td>
+        `;
+        tbody.appendChild(tr);
+    }
+
+    if (data.validCount > 0) {
+        summaryEl.textContent = `History Summary: Records=${data.count} | Min=${data.min} | Max=${data.max} | Avg=${Number(data.avg).toFixed(1)} | Trend=${data.trend}`;
+    } else {
+        summaryEl.textContent = 'No valid historical AQI readings found.';
     }
 
     if (tbody.children.length === 0) {
@@ -1061,60 +1068,45 @@ function renderAQITable() {
 }
 
 async function loadReport() {
-    const text = await apiPost('/api/report');
-    const lines = text.split('\n');
-    stationsCache = [];
+    const data = await apiPost('/api/report');
+    const stations = data.stations || [];
+    stationsCache = stations.map(s => ({
+        id: String(s.id),
+        place: s.place,
+        city: s.city,
+        pm10: s.pm10 === null || s.pm10 === undefined ? 'N/A' : Number(s.pm10).toFixed(1),
+        pm25: s.pm25 === null || s.pm25 === undefined ? 'N/A' : Number(s.pm25).toFixed(1),
+        aqi: s.aqi === null || s.aqi === undefined ? 'N/A' : String(s.aqi),
+        status: s.status
+    }));
 
-    let inTable = false;
-    for (const raw of lines) {
-        const line = raw.trim();
-        if (line.startsWith('---') && line.includes('-----')) {
-            if (inTable) { inTable = false; continue; }
-            inTable = true;
-            continue;
-        }
-        if (inTable && /^\d+\s+/.test(line)) {
-            const m = line.match(/^(\d+)\s+(.+?)\s+(-?\d+\.\d+|N\/A)\s+(-?\d+\.\d+|N\/A)\s+(\d+|N\/A)\s+(.+)$/);
-            if (m) {
-                const placeCity = m[2].trim();
-                const parts = placeCity.split(/\s{2,}/);
-                stationsCache.push({
-                    id: m[1],
-                    place: parts.length > 1 ? parts.slice(0, -1).join(' ') : placeCity,
-                    city: parts.length > 1 ? parts[parts.length - 1] : 'Mumbai',
-                    pm10: m[3], pm25: m[4], aqi: m[5], status: m[6].trim()
-                });
-            }
-        }
+    if (data.cityAverage !== null && data.cityAverage !== undefined) {
+        const avg = Number(data.cityAverage);
+        const cat = data.cityCategory;
+        const count = data.validCount;
+        document.getElementById('kpiCityAqi').textContent = avg.toFixed(2);
+        document.getElementById('kpiCityCat').innerHTML =
+            `<span class="badge ${categoryClass(cat)}">${cat}</span> (${count} valid places)`;
+        document.getElementById('heroAqiVal').textContent = Math.round(avg);
+        const hb = document.getElementById('heroAqiBadge');
+        hb.textContent = `${cat} (${avg.toFixed(1)})`;
+        hb.className = `badge ${categoryClass(cat)}`;
 
-        const avgMatch = line.match(/City Average AQI \((\d+) places\):\s*([\d.]+)\s*\(([^)]+)\)/);
-        if (avgMatch) {
-            const avg = parseFloat(avgMatch[2]), cat = avgMatch[3], count = avgMatch[1];
-            document.getElementById('kpiCityAqi').textContent = avg.toFixed(2);
-            document.getElementById('kpiCityCat').innerHTML =
-                `<span class="badge ${categoryClass(cat)}">${cat}</span> (${count} valid places)`;
-            document.getElementById('heroAqiVal').textContent = Math.round(avg);
-            const hb = document.getElementById('heroAqiBadge');
-            hb.textContent = `${cat} (${avg.toFixed(1)})`;
-            hb.className = `badge ${categoryClass(cat)}`;
+        const ring = document.getElementById('heroRingProgress');
+        const circumference = 414.7;
+        const ratio = Math.min(1, Math.max(0.05, avg / 500));
+        ring.style.strokeDashoffset = (circumference * (1 - ratio)).toFixed(1);
+        ring.style.stroke = aqiColorHex(avg);
+    }
 
-            const ring = document.getElementById('heroRingProgress');
-            const circumference = 414.7;
-            const ratio = Math.min(1, Math.max(0.05, avg / 500));
-            ring.style.strokeDashoffset = (circumference * (1 - ratio)).toFixed(1);
-            ring.style.stroke = aqiColorHex(avg);
-        }
+    if (data.cleanest && data.worst) {
+        document.getElementById('heroCleanest').textContent = `${data.cleanest.name} (${data.cleanest.aqi})`;
+        document.getElementById('heroWorst').textContent = `${data.worst.name} (${data.worst.aqi})`;
+        document.getElementById('kpiAboveSafe').textContent = `${data.aboveSafe} station(s) currently above safe AQI (>100)`;
+    }
 
-        const extMatch = line.match(/Cleanest Area:\s*(.+?)\s*\|\s*Worst Hotspot:\s*(.+?)\s*\|\s*Above Safe \(>100\):\s*(\d+)/);
-        if (extMatch) {
-            document.getElementById('heroCleanest').textContent = extMatch[1];
-            document.getElementById('heroWorst').textContent = extMatch[2];
-            document.getElementById('kpiAboveSafe').textContent = `${extMatch[3]} station(s) currently above safe AQI (>100)`;
-        }
-
-        if (line.startsWith('City Advisory:')) {
-            document.getElementById('heroHealthAdvice').textContent = line.replace('City Advisory:', '').trim();
-        }
+    if (data.advisory) {
+        document.getElementById('heroHealthAdvice').textContent = data.advisory;
     }
 
     document.getElementById('kpiStationCount').textContent = stationsCache.length;
@@ -1159,132 +1151,121 @@ async function loadDetail(targetId = null, fillEditForm = false) {
     const id = targetId || document.getElementById('detailStationSelect').value;
     if (!id) return;
 
-    const text = await apiPost('/api/detail', { id });
-    const lines = text.split('\n');
+    const data = await apiPost('/api/detail', { id });
 
     if (!fillEditForm) {
         document.getElementById('detailTableBody').innerHTML = '';
         document.getElementById('detailFooter').textContent = '';
     }
 
-    let pIdx = 0, foundReading = false;
-    let finalAqi = -1, finalCat = 'Insufficient', culprit = 'NONE', cAdvisory = '';
+    if (!data.found) {
+        if (fillEditForm) {
+            document.getElementById('aqiModeSelect').value = 'add-aqi';
+            document.getElementById('aqiDate').value = todayDDMMYYYY();
+            document.getElementById('aqiHours').value = 24;
+            for (let i = 0; i < 8; i++) document.getElementById('p' + i).value = -1;
+        } else {
+            document.getElementById('detailMeta').textContent = data.error || 'Station or AQI reading not found.';
+            const hb = document.getElementById('detailHeaderBadge');
+            hb.textContent = 'Insufficient Data';
+            hb.className = `badge ${categoryClass('Insufficient')}`;
+            updateHealthActionCards(-1, 'NONE', '');
+        }
+        return;
+    }
+
+    if (fillEditForm) {
+        document.getElementById('aqiModeSelect').value = 'edit-aqi';
+        document.getElementById('aqiDate').value = data.date;
+        document.getElementById('aqiHours').value = data.hours;
+        (data.pollutants || []).forEach((p, idx) => {
+            const input = document.getElementById('p' + idx);
+            if (input) input.value = (p.value === null || p.value === undefined) ? -1 : p.value;
+        });
+        return;
+    }
+
+    document.getElementById('detailMeta').textContent =
+        `Locality: ${data.station.place}, ${data.station.city}  |  Last Reading: ${data.date}  |  Valid Sensor Hours: ${data.hours}/24`;
+
     const chartRows = [];
+    for (const p of (data.pollutants || [])) {
+        const hasVal = (p.value !== null && p.value !== undefined);
+        const val = hasVal ? Number(p.value) : NaN;
+        const lim = Number(p.limit);
+        const rawPct = (!isNaN(val) && lim > 0) ? Math.round((val / lim) * 100) : 0;
+        const barPct = Math.min(100, rawPct);
+        const over = (!isNaN(val) && val > lim);
+        const barCls = over ? 'bar-over' : (rawPct > 75 ? 'bar-warn' : 'bar-safe');
+        const diffStr = hasVal ? (p.diff >= 0 ? `+${Number(p.diff).toFixed(2)}` : Number(p.diff).toFixed(2)) : 'N/A';
+        const diffCls = diffStr.startsWith('+') ? 'diff-over' : (diffStr.startsWith('-') ? 'diff-safe' : '');
 
-    for (const raw of lines) {
-        const line = raw.trim();
+        chartRows.push({ name: p.name, pct: rawPct, over });
 
-        const meta = line.match(/Place:\s*(.+?),\s*(.+?)\s*\|\s*Date:\s*(\S+)\s*\|\s*Hours:\s*(\d+)/);
-        if (meta) {
-            foundReading = true;
-            if (fillEditForm) {
-                document.getElementById('aqiModeSelect').value = 'edit-aqi';
-                document.getElementById('aqiDate').value = meta[3];
-                document.getElementById('aqiHours').value = meta[4];
-            } else {
-                document.getElementById('detailMeta').textContent =
-                    `Locality: ${meta[1]}, ${meta[2]}  |  Last Reading: ${meta[3]}  |  Valid Sensor Hours: ${meta[4]}/24`;
-            }
-        }
-
-        const row = line.match(/^(PM10|PM2\.5|NO2|O3|CO|SO2|NH3|Pb)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)\s+(\S+)$/);
-        if (row) {
-            if (fillEditForm) {
-                const input = document.getElementById('p' + pIdx);
-                if (input) input.value = (row[2] === 'N/A') ? -1 : parseFloat(row[2]);
-                pIdx++;
-            } else {
-                const val = parseFloat(row[2]);
-                const lim = parseFloat(row[4]);
-                const rawPct = (!isNaN(val) && lim > 0) ? Math.round((val / lim) * 100) : 0;
-                const barPct = Math.min(100, rawPct);
-                const over = (!isNaN(val) && val > lim);
-                const barCls = over ? 'bar-over' : (rawPct > 75 ? 'bar-warn' : 'bar-safe');
-                const diffStr = row[5];
-                const diffCls = diffStr.startsWith('+') ? 'diff-over' : (diffStr.startsWith('-') ? 'diff-safe' : '');
-
-                chartRows.push({ name: row[1], pct: rawPct, over });
-
-                const tr = document.createElement('tr');
-                tr.innerHTML = `
-                    <td><strong>${row[1]}</strong></td>
-                    <td>${row[2]}</td>
-                    <td>${row[4]}</td>
-                    <td><div class="bar-track"><div class="bar-fill ${barCls}" style="width:${barPct}%"></div></div></td>
-                    <td class="${diffCls}">${diffStr}</td>
-                    <td><strong>${row[6]}</strong></td>
-                `;
-                document.getElementById('detailTableBody').appendChild(tr);
-            }
-        }
-
-        const finMatch = line.match(/^Final AQI:\s*(\d+)\s*\(([^)]+)\)\s*\|\s*Culprit Pollutant:\s*(\S+)/);
-        if (!fillEditForm && finMatch) {
-            finalAqi = parseInt(finMatch[1]);
-            finalCat = finMatch[2];
-            culprit = finMatch[3];
-            document.getElementById('detailFooter').textContent = line;
-        }
-        if (!fillEditForm && line.startsWith('Health Advisory:')) {
-            cAdvisory = line.replace('Health Advisory:', '').trim();
-        }
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+            <td><strong>${p.name}</strong></td>
+            <td>${hasVal ? val.toFixed(2) : 'N/A'}</td>
+            <td>${lim.toFixed(1)}</td>
+            <td><div class="bar-track"><div class="bar-fill ${barCls}" style="width:${barPct}%"></div></div></td>
+            <td class="${diffCls}">${diffStr}</td>
+            <td><strong>${p.subIndex === null || p.subIndex === undefined ? 'N/A' : p.subIndex}</strong></td>
+        `;
+        document.getElementById('detailTableBody').appendChild(tr);
     }
 
-    if (!fillEditForm) {
-        const hb = document.getElementById('detailHeaderBadge');
-        hb.textContent = finalAqi >= 0 ? `AQI ${finalAqi} • ${finalCat}` : 'Insufficient Data';
-        hb.className = `badge ${categoryClass(finalCat)}`;
-        updateHealthActionCards(finalAqi, culprit, cAdvisory);
-        if (chartRows.length > 0) renderPollutantBarChart(chartRows);
-    } else if (!foundReading) {
-        document.getElementById('aqiModeSelect').value = 'add-aqi';
-        document.getElementById('aqiDate').value = todayDDMMYYYY();
-        document.getElementById('aqiHours').value = 24;
-        for (let i = 0; i < 8; i++) document.getElementById('p' + i).value = -1;
+    const finalAqi = data.finalAqi;
+    const finalCat = data.category || 'Insufficient';
+    const culprit = data.culprit || 'NONE';
+    const cAdvisory = data.advisory || '';
+
+    if (finalAqi >= 0) {
+        document.getElementById('detailFooter').textContent =
+            `Final AQI: ${finalAqi} (${finalCat}) | Culprit Pollutant: ${culprit} | Risk Tier: ${data.riskTier}/6`;
+    } else {
+        document.getElementById('detailFooter').textContent = 'Final AQI: INSUFFICIENT DATA';
     }
+
+    const hb = document.getElementById('detailHeaderBadge');
+    hb.textContent = finalAqi >= 0 ? `AQI ${finalAqi} • ${finalCat}` : 'Insufficient Data';
+    hb.className = `badge ${categoryClass(finalCat)}`;
+    updateHealthActionCards(finalAqi, culprit, cAdvisory);
+    if (chartRows.length > 0) renderPollutantBarChart(chartRows);
 }
 
 async function loadAlerts() {
-    const text = await apiPost('/api/alerts');
-    const lines = text.split('\n');
+    const data = await apiPost('/api/alerts');
     const tbody = document.getElementById('alertsTableBody');
     tbody.innerHTML = '';
 
-    let violations = 0, totalPenalty = 0;
-
-    for (const raw of lines) {
-        const line = raw.trim();
-        const m = line.match(/^(\d+)\s+(.+?)\s+(\S+)\s+(VIOLATION|CLEAR)\s+(\+?[\d.]+)\s+([\d.]+)$/);
-        if (m) {
-            const isViol = m[4] === 'VIOLATION';
-            if (isViol) { violations++; totalPenalty += parseFloat(m[6]); }
-            const tr = document.createElement('tr');
-            tr.innerHTML = `
-                <td>${m[1]}</td>
-                <td><strong>${m[2].trim()}</strong></td>
-                <td>${m[3]}</td>
-                <td><span class="badge ${isViol ? 'cat-verypoor' : 'cat-good'}">${m[4]}</span></td>
-                <td class="${isViol ? 'diff-over' : 'diff-safe'}">${m[5]}</td>
-                <td><strong>₹${m[6]}</strong></td>
-            `;
-            tbody.appendChild(tr);
-        }
+    for (const a of (data.alerts || [])) {
+        const isViol = a.status === 'VIOLATION';
+        const tr = document.createElement('tr');
+        tr.innerHTML = `
+            <td>${a.industryId}</td>
+            <td><strong>${a.name}</strong></td>
+            <td>${a.date}</td>
+            <td><span class="badge ${isViol ? 'cat-verypoor' : 'cat-good'}">${a.status}</span></td>
+            <td class="${isViol ? 'diff-over' : 'diff-safe'}">${isViol ? '+' + Number(a.excess).toFixed(2) : '0.00'}</td>
+            <td><strong>₹${Number(a.penalty).toFixed(2)}</strong></td>
+        `;
+        tbody.appendChild(tr);
     }
 
-    document.getElementById('kpiViolations').textContent = violations;
-    document.getElementById('kpiTotalPenalty').textContent = `Total Simulated Penalty: ₹${totalPenalty.toFixed(2)}`;
+    document.getElementById('kpiViolations').textContent = data.violations || 0;
+    document.getElementById('kpiTotalPenalty').textContent =
+        `Total Simulated Penalty: ₹${Number(data.totalPenalty || 0).toFixed(2)}`;
 }
 
 async function loadIndustries() {
     if (!officialPassword) return;
-    const text = await apiPost('/api/industries', { pass: officialPassword });
+    const data = await apiPost('/api/industries', { pass: officialPassword });
     const sel = document.getElementById('auditIndSelect');
     sel.innerHTML = '';
-    const matches = [...text.matchAll(/\[(\d+):([^\]]+)\]/g)];
-    matches.forEach(m => {
+    (data.industries || []).forEach(ind => {
         const opt = document.createElement('option');
-        opt.value = m[1];
-        opt.textContent = `[${m[1]}] ${m[2]}`;
+        opt.value = ind.id;
+        opt.textContent = `[${ind.id}] ${ind.name}`;
         sel.appendChild(opt);
     });
 }
@@ -1349,7 +1330,7 @@ document.getElementById('loginForm').addEventListener('submit', async e => {
     document.getElementById('loginModal').classList.add('hidden');
     document.getElementById('loginPassword').value = '';
 
-    if (res.startsWith('LOGIN_OK')) {
+    if (res && res.ok) {
         officialPassword = pass;
         setOfficialMode(true);
         await loadIndustries();
@@ -1371,8 +1352,8 @@ document.getElementById('aqiForm').addEventListener('submit', async e => {
     };
     for (let i = 0; i < 8; i++) payload['p' + i] = document.getElementById('p' + i).value;
     const out = await apiPost('/api/' + mode, payload);
-    if (out.includes('Error')) {
-        showToast('Could not update AQI. Open the C Console below.', true);
+    if (!out || !out.ok) {
+        showToast(out?.error || 'Could not update AQI. Open the C Console below.', true);
     } else {
         showToast('AQI saved & recalculated inside AQI_DATA.DAT via C!');
         await loadReport();
@@ -1389,7 +1370,7 @@ document.getElementById('stationForm').addEventListener('submit', async e => {
         name: document.getElementById('stName').value,
         city: document.getElementById('stCity').value
     });
-    if (out.includes('Error:')) showToast(out.trim(), true);
+    if (!out || !out.ok) showToast(out?.error || 'Could not add station.', true);
     else {
         showToast('New Mumbai station saved in STATIONS.DAT!');
         e.target.reset();
@@ -1409,7 +1390,7 @@ document.getElementById('industryForm').addEventListener('submit', async e => {
     };
     for (let i = 0; i < 5; i++) payload['l' + i] = document.getElementById('l' + i).value;
     const out = await apiPost('/api/add-industry', payload);
-    if (out.includes('Error:')) showToast(out.trim(), true);
+    if (!out || !out.ok) showToast(out?.error || 'Could not add industry.', true);
     else {
         showToast('Industrial unit saved to INDUSTRY.DAT!');
         await loadIndustries();
@@ -1425,7 +1406,8 @@ document.getElementById('auditForm').addEventListener('submit', async e => {
     };
     for (let i = 0; i < 5; i++) payload['m' + i] = document.getElementById('m' + i).value;
     const out = await apiPost('/api/audit', payload);
-    if (out.includes('VIOLATION DETECTED')) showToast('Audit logged: EMISSION VIOLATION DETECTED!', true);
+    if (!out || !out.ok) showToast(out?.error || 'Audit failed.', true);
+    else if (out.violation) showToast('Audit logged: EMISSION VIOLATION DETECTED!', true);
     else showToast('Audit logged: CLEAR (Within limits).');
     await loadAlerts();
 });

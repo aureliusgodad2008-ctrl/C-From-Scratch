@@ -906,12 +906,486 @@ const char* getOfficialPassword() {
     return DEFAULT_OFFICIAL_PASSWORD;
 }
 
-int main() {
+static void printJsonStr(const char *s) {
+    putchar('"');
+    for (; *s; s++) {
+        unsigned char c = (unsigned char)*s;
+        if (c == '"') printf("\\\"");
+        else if (c == '\\') printf("\\\\");
+        else if (c == '\n') printf("\\n");
+        else if (c == '\r') printf("\\r");
+        else if (c == '\t') printf("\\t");
+        else if (c < 0x20) printf("\\u%04x", c);
+        else putchar(c);
+    }
+    putchar('"');
+}
+
+static int checkAuth(const char *pass) {
+    return pass != NULL && strcmp(pass, getOfficialPassword()) == 0;
+}
+
+static void jsonReport() {
+    FILE *fp = fopen(STATION_FILE, "rb");
+    AirStation s;
+    AQIRecord r;
+    int first = 1, validStations = 0, aboveSafe = 0;
+    int minAQI = 9999, maxAQI = -1;
+    char cleanestName[30] = "N/A", worstName[30] = "N/A";
+    float totalAQI = 0.0f;
+
+    printf("{\"stations\":[");
+    if (fp != NULL) {
+        while (fread(&s, sizeof(AirStation), 1, fp) == 1) {
+            int hasReading = getLatestAQI(s.stationID, &r);
+            if (!first) putchar(',');
+            first = 0;
+
+            printf("{\"id\":%d,\"place\":", s.stationID);
+            printJsonStr(s.stationName);
+            printf(",\"city\":");
+            printJsonStr(s.city);
+
+            if (!hasReading) {
+                printf(",\"pm10\":null,\"pm25\":null,\"aqi\":null,\"status\":\"No reading\"}");
+            } else {
+                printf(",\"pm10\":%.1f,\"pm25\":%.1f,", r.pollutants[0], r.pollutants[1]);
+                if (r.aqi < 0) {
+                    printf("\"aqi\":null,\"status\":\"Insufficient\"}");
+                } else {
+                    const char *cat = getCategory(r.aqi);
+                    printf("\"aqi\":%d,\"status\":", r.aqi);
+                    printJsonStr(cat);
+                    putchar('}');
+                    totalAQI += r.aqi;
+                    validStations++;
+                    if (r.aqi > 100) aboveSafe++;
+                    if (r.aqi < minAQI) {
+                        minAQI = r.aqi;
+                        strcpy(cleanestName, s.stationName);
+                    }
+                    if (r.aqi > maxAQI) {
+                        maxAQI = r.aqi;
+                        strcpy(worstName, s.stationName);
+                    }
+                }
+            }
+        }
+        fclose(fp);
+    }
+    printf("],\"validCount\":%d,\"aboveSafe\":%d", validStations, aboveSafe);
+
+    if (validStations >= 3) {
+        float cityAvg = totalAQI / validStations;
+        int rounded = (int)(cityAvg + 0.5f);
+        printf(",\"cityAverage\":%.2f,\"cityCategory\":", cityAvg);
+        printJsonStr(getCategory(rounded));
+        printf(",\"cleanest\":{\"name\":");
+        printJsonStr(cleanestName);
+        printf(",\"aqi\":%d},\"worst\":{\"name\":", minAQI);
+        printJsonStr(worstName);
+        printf(",\"aqi\":%d},\"advisory\":", maxAQI);
+        printJsonStr(getHealthAdvisory(rounded));
+    } else {
+        printf(",\"cityAverage\":null");
+    }
+    printf("}\n");
+}
+
+static void jsonDetail(int id) {
+    AirStation s;
+    AQIRecord r;
+    int i;
+
+    if (!getStation(id, &s) || !getLatestAQI(id, &r)) {
+        printf("{\"found\":false,\"error\":\"Station or AQI reading not found.\"}\n");
+        return;
+    }
+
+    printf("{\"found\":true,\"station\":{\"id\":%d,\"place\":", s.stationID);
+    printJsonStr(s.stationName);
+    printf(",\"city\":");
+    printJsonStr(s.city);
+    printf("},\"date\":");
+    printJsonStr(r.date);
+    printf(",\"hours\":%d,\"pollutants\":[", r.dataHours);
+
+    for (i = 0; i < 8; i++) {
+        if (i > 0) putchar(',');
+        printf("{\"name\":");
+        printJsonStr(pollutantNames[i]);
+        printf(",\"range\":");
+        printJsonStr(pollutantRanges[i]);
+        printf(",\"limit\":%.1f", safeLimits[i]);
+        if (r.pollutants[i] < 0) {
+            printf(",\"value\":null,\"diff\":null,\"subIndex\":null}");
+        } else {
+            float diff = r.pollutants[i] - safeLimits[i];
+            printf(",\"value\":%.2f,\"diff\":%.2f,\"subIndex\":%d}",
+                   r.pollutants[i], diff, r.subIndex[i]);
+        }
+    }
+
+    printf("],\"finalAqi\":%d", r.aqi);
+    if (r.aqi < 0) {
+        printf(",\"category\":\"Insufficient\",\"culprit\":\"NONE\",\"riskTier\":0,\"advisory\":\"Insufficient data for CPCB AQI calculation.\"}");
+    } else {
+        printf(",\"category\":");
+        printJsonStr(getCategory(r.aqi));
+        printf(",\"culprit\":");
+        printJsonStr(r.responsible);
+        printf(",\"riskTier\":%d,\"advisory\":", getRiskTier(r.aqi));
+        printJsonStr(getHealthAdvisory(r.aqi));
+        putchar('}');
+    }
+    putchar('\n');
+}
+
+static void jsonHistory(int id) {
+    AirStation s;
+    AQIRecord r;
+    FILE *fp;
+    int first = 1, count = 0, validCount = 0;
+    int firstAQI = -1, lastAQI = -1, minAQI = 9999, maxAQI = -1;
+    float sumAQI = 0.0f;
+    const char *trend = "Insufficient";
+
+    if (!getStation(id, &s)) {
+        printf("{\"found\":false,\"error\":\"Station not found.\"}\n");
+        return;
+    }
+
+    printf("{\"found\":true,\"station\":{\"id\":%d,\"place\":", s.stationID);
+    printJsonStr(s.stationName);
+    printf(",\"city\":");
+    printJsonStr(s.city);
+    printf("},\"records\":[");
+
+    fp = fopen(AQI_FILE, "rb");
+    if (fp != NULL) {
+        while (fread(&r, sizeof(AQIRecord), 1, fp) == 1) {
+            if (r.stationID == id) {
+                count++;
+                if (!first) putchar(',');
+                first = 0;
+                printf("{\"date\":");
+                printJsonStr(r.date);
+                printf(",\"pm10\":%.1f,\"pm25\":%.1f", r.pollutants[0], r.pollutants[1]);
+                if (r.aqi < 0) {
+                    printf(",\"aqi\":null,\"category\":\"Insufficient\",\"culprit\":\"NONE\"}");
+                } else {
+                    printf(",\"aqi\":%d,\"category\":", r.aqi);
+                    printJsonStr(getCategory(r.aqi));
+                    printf(",\"culprit\":");
+                    printJsonStr(r.responsible);
+                    putchar('}');
+                    if (firstAQI == -1) firstAQI = r.aqi;
+                    lastAQI = r.aqi;
+                    if (r.aqi < minAQI) minAQI = r.aqi;
+                    if (r.aqi > maxAQI) maxAQI = r.aqi;
+                    sumAQI += r.aqi;
+                    validCount++;
+                }
+            }
+        }
+        fclose(fp);
+    }
+
+    if (validCount >= 2) {
+        if (lastAQI < firstAQI - 3)      trend = "Improving";
+        else if (lastAQI > firstAQI + 3) trend = "Worsening";
+        else                             trend = "Stable";
+    } else if (validCount == 1) {
+        trend = "Single Reading";
+    }
+
+    printf("],\"count\":%d,\"validCount\":%d", count, validCount);
+    if (validCount > 0) {
+        printf(",\"min\":%d,\"max\":%d,\"avg\":%.1f,\"trend\":", minAQI, maxAQI, sumAQI / validCount);
+        printJsonStr(trend);
+    }
+    printf("}\n");
+}
+
+static void jsonAlerts() {
+    FILE *fp = fopen(AUDIT_FILE, "rb");
+    AuditRecord a;
+    IndustryUnit u;
+    int first = 1, violations = 0;
+    float totalPenalty = 0.0f;
+
+    printf("{\"alerts\":[");
+    if (fp != NULL) {
+        while (fread(&a, sizeof(AuditRecord), 1, fp) == 1) {
+            const char *indName = getIndustry(a.industryID, &u) ? u.industryName : "Unknown";
+            if (!first) putchar(',');
+            first = 0;
+            printf("{\"industryId\":%d,\"name\":", a.industryID);
+            printJsonStr(indName);
+            printf(",\"date\":");
+            printJsonStr(a.date);
+            printf(",\"status\":%s,\"excess\":%.2f,\"penalty\":%.2f}",
+                   a.violation == 1 ? "\"VIOLATION\"" : "\"CLEAR\"",
+                   a.violation == 1 ? a.totalExcess : 0.0f,
+                   a.violation == 1 ? a.simulatedPenalty : 0.0f);
+            if (a.violation == 1) {
+                violations++;
+                totalPenalty += a.simulatedPenalty;
+            }
+        }
+        fclose(fp);
+    }
+    printf("],\"violations\":%d,\"totalPenalty\":%.2f}\n", violations, totalPenalty);
+}
+
+static void jsonIndustries() {
+    FILE *fp = fopen(INDUSTRY_FILE, "rb");
+    IndustryUnit u;
+    int first = 1;
+
+    printf("{\"ok\":true,\"industries\":[");
+    if (fp != NULL) {
+        while (fread(&u, sizeof(IndustryUnit), 1, fp) == 1) {
+            if (!first) putchar(',');
+            first = 0;
+            printf("{\"id\":%d,\"name\":", u.industryID);
+            printJsonStr(u.industryName);
+            printf(",\"zone\":");
+            printJsonStr(u.zone);
+            putchar('}');
+        }
+        fclose(fp);
+    }
+    printf("]}\n");
+}
+
+static void jsonAddStation(int id, const char *name, const char *city) {
+    AirStation s, temp;
+    FILE *fp;
+    if (id <= 0 || name == NULL || name[0] == '\0' || city == NULL || city[0] == '\0') {
+        printf("{\"ok\":false,\"error\":\"Valid station ID, name, and city are required.\"}\n");
+        return;
+    }
+    if (getStation(id, &temp)) {
+        printf("{\"ok\":false,\"error\":\"Station ID already exists.\"}\n");
+        return;
+    }
+    s.stationID = id;
+    strncpy(s.stationName, name, sizeof(s.stationName) - 1);
+    s.stationName[sizeof(s.stationName) - 1] = '\0';
+    strncpy(s.city, city, sizeof(s.city) - 1);
+    s.city[sizeof(s.city) - 1] = '\0';
+
+    fp = fopen(STATION_FILE, "ab");
+    if (fp == NULL) {
+        printf("{\"ok\":false,\"error\":\"Error opening station file.\"}\n");
+        return;
+    }
+    fwrite(&s, sizeof(AirStation), 1, fp);
+    fclose(fp);
+    printf("{\"ok\":true}\n");
+}
+
+static void jsonSaveAQI(int isEdit, int id, const char *date, int hours, float vals[8]) {
+    AirStation s;
+    FILE *fp;
+    int i;
+
+    if (!getStation(id, &s)) {
+        printf("{\"ok\":false,\"error\":\"Station not found.\"}\n");
+        return;
+    }
+
+    if (isEdit) {
+        AQIRecord recordList[MAX_RECORDS];
+        int total = 0, targetIdx = -1;
+        fp = fopen(AQI_FILE, "rb");
+        if (fp == NULL) {
+            printf("{\"ok\":false,\"error\":\"No AQI records found to edit.\"}\n");
+            return;
+        }
+        while (total < MAX_RECORDS && fread(&recordList[total], sizeof(AQIRecord), 1, fp) == 1) {
+            if (recordList[total].stationID == id) targetIdx = total;
+            total++;
+        }
+        fclose(fp);
+        if (targetIdx == -1) {
+            printf("{\"ok\":false,\"error\":\"No existing AQI reading for this station.\"}\n");
+            return;
+        }
+        strncpy(recordList[targetIdx].date, date, sizeof(recordList[targetIdx].date) - 1);
+        recordList[targetIdx].date[sizeof(recordList[targetIdx].date) - 1] = '\0';
+        recordList[targetIdx].dataHours = hours;
+        for (i = 0; i < 8; i++) recordList[targetIdx].pollutants[i] = vals[i];
+        calculateAQI(&recordList[targetIdx]);
+
+        fp = fopen(AQI_FILE, "wb");
+        if (fp == NULL) {
+            printf("{\"ok\":false,\"error\":\"Error updating AQI file.\"}\n");
+            return;
+        }
+        fwrite(recordList, sizeof(AQIRecord), total, fp);
+        fclose(fp);
+        printf("{\"ok\":true,\"aqi\":%d}\n", recordList[targetIdx].aqi);
+    } else {
+        AQIRecord r;
+        r.stationID = id;
+        strncpy(r.date, date, sizeof(r.date) - 1);
+        r.date[sizeof(r.date) - 1] = '\0';
+        r.dataHours = hours;
+        for (i = 0; i < 8; i++) r.pollutants[i] = vals[i];
+        calculateAQI(&r);
+
+        fp = fopen(AQI_FILE, "ab");
+        if (fp == NULL) {
+            printf("{\"ok\":false,\"error\":\"Error opening AQI file.\"}\n");
+            return;
+        }
+        fwrite(&r, sizeof(AQIRecord), 1, fp);
+        fclose(fp);
+        printf("{\"ok\":true,\"aqi\":%d}\n", r.aqi);
+    }
+}
+
+static void jsonAddIndustry(int id, const char *name, const char *zone, float limits[5], float rate) {
+    IndustryUnit u, temp;
+    FILE *fp;
+    int i;
+    if (id <= 0 || name == NULL || name[0] == '\0' || zone == NULL || zone[0] == '\0') {
+        printf("{\"ok\":false,\"error\":\"Valid industry ID, name, and zone are required.\"}\n");
+        return;
+    }
+    if (getIndustry(id, &temp)) {
+        printf("{\"ok\":false,\"error\":\"Industry ID already exists.\"}\n");
+        return;
+    }
+    u.industryID = id;
+    strncpy(u.industryName, name, sizeof(u.industryName) - 1);
+    u.industryName[sizeof(u.industryName) - 1] = '\0';
+    strncpy(u.zone, zone, sizeof(u.zone) - 1);
+    u.zone[sizeof(u.zone) - 1] = '\0';
+    for (i = 0; i < 5; i++) u.limits[i] = limits[i];
+    u.penaltyRate = rate;
+
+    fp = fopen(INDUSTRY_FILE, "ab");
+    if (fp == NULL) {
+        printf("{\"ok\":false,\"error\":\"Error opening industry file.\"}\n");
+        return;
+    }
+    fwrite(&u, sizeof(IndustryUnit), 1, fp);
+    fclose(fp);
+    printf("{\"ok\":true}\n");
+}
+
+static void jsonAudit(int id, const char *date, float measured[5]) {
+    IndustryUnit u;
+    AuditRecord a;
+    FILE *fp;
+    int i;
+    float excess = 0.0f;
+
+    if (!getIndustry(id, &u)) {
+        printf("{\"ok\":false,\"error\":\"Industrial unit not found.\"}\n");
+        return;
+    }
+    a.industryID = id;
+    strncpy(a.date, date, sizeof(a.date) - 1);
+    a.date[sizeof(a.date) - 1] = '\0';
+    for (i = 0; i < 5; i++) {
+        a.measured[i] = measured[i];
+        float diff = measured[i] - u.limits[i];
+        if (diff > 0.0f) excess += diff;
+    }
+    a.totalExcess = excess;
+    a.violation = (excess > 0.0f) ? 1 : 0;
+    a.simulatedPenalty = excess * u.penaltyRate;
+
+    fp = fopen(AUDIT_FILE, "ab");
+    if (fp == NULL) {
+        printf("{\"ok\":false,\"error\":\"Error opening audit file.\"}\n");
+        return;
+    }
+    fwrite(&a, sizeof(AuditRecord), 1, fp);
+    fclose(fp);
+    printf("{\"ok\":true,\"violation\":%s,\"excess\":%.2f,\"penalty\":%.2f}\n",
+           a.violation ? "true" : "false", a.totalExcess, a.simulatedPenalty);
+}
+
+static int runJsonCli(int argc, char *argv[]) {
+    const char *cmd;
+    if (argc < 3) {
+        printf("{\"ok\":false,\"error\":\"Missing command.\"}\n");
+        return 1;
+    }
+    cmd = argv[2];
+
+    if (strcmp(cmd, "report") == 0) {
+        jsonReport();
+    } else if (strcmp(cmd, "detail") == 0 && argc >= 4) {
+        jsonDetail(atoi(argv[3]));
+    } else if (strcmp(cmd, "history") == 0 && argc >= 4) {
+        jsonHistory(atoi(argv[3]));
+    } else if (strcmp(cmd, "alerts") == 0) {
+        jsonAlerts();
+    } else if (strcmp(cmd, "login") == 0) {
+        if (argc >= 4 && checkAuth(argv[3])) {
+            printf("{\"ok\":true}\n");
+        } else {
+            printf("{\"ok\":false,\"error\":\"Wrong password.\"}\n");
+        }
+    } else if (strcmp(cmd, "industries") == 0) {
+        if (argc < 4 || !checkAuth(argv[3])) {
+            printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
+        } else {
+            jsonIndustries();
+        }
+    } else if (strcmp(cmd, "add-station") == 0 && argc >= 7) {
+        if (!checkAuth(argv[3])) printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
+        else jsonAddStation(atoi(argv[4]), argv[5], argv[6]);
+    } else if ((strcmp(cmd, "add-aqi") == 0 || strcmp(cmd, "edit-aqi") == 0) && argc >= 15) {
+        if (!checkAuth(argv[3])) {
+            printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
+        } else {
+            float vals[8];
+            int i;
+            for (i = 0; i < 8; i++) vals[i] = (float)atof(argv[7 + i]);
+            jsonSaveAQI(strcmp(cmd, "edit-aqi") == 0, atoi(argv[4]), argv[5], atoi(argv[6]), vals);
+        }
+    } else if (strcmp(cmd, "add-industry") == 0 && argc >= 13) {
+        if (!checkAuth(argv[3])) {
+            printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
+        } else {
+            float limits[5];
+            int i;
+            for (i = 0; i < 5; i++) limits[i] = (float)atof(argv[7 + i]);
+            jsonAddIndustry(atoi(argv[4]), argv[5], argv[6], limits, (float)atof(argv[12]));
+        }
+    } else if (strcmp(cmd, "audit") == 0 && argc >= 11) {
+        if (!checkAuth(argv[3])) {
+            printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
+        } else {
+            float measured[5];
+            int i;
+            for (i = 0; i < 5; i++) measured[i] = (float)atof(argv[6 + i]);
+            jsonAudit(atoi(argv[4]), argv[5], measured);
+        }
+    } else {
+        printf("{\"ok\":false,\"error\":\"Unknown command or invalid arguments.\"}\n");
+        return 1;
+    }
+    return 0;
+}
+
+int main(int argc, char *argv[]) {
     int choice;
     char pass[64];
     const char *expectedPass = getOfficialPassword();
 
     loadSampleData();
+
+    if (argc > 1 && strcmp(argv[1], "--json") == 0) {
+        return runJsonCli(argc, argv);
+    }
 
     do {
         printf("\n=============================================================\n");
