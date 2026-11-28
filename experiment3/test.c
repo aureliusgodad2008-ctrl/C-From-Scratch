@@ -261,13 +261,13 @@ void viewAuditAlerts();
 void officialMenu();
 void publicMenu();
 
-/* ---------------- PRE-LOADED MULTI-CITY DATA (6 CITIES x 5 STATIONS) WITH 3-DAY HISTORY ---------------- */
+/* ---------------- PRE-LOADED MULTI-CITY DATA (6 CITIES x 8 STATIONS = 48) WITH 3-DAY HISTORY ---------------- */
 /*
    loadSampleData():
    Checks if STATIONS.DAT already exists. If it does, we do nothing so user-edited
    records are preserved. If this is the very first run (files don't exist yet),
-   it creates and populates all 4 .DAT files with 30 stations across 6 Indian cities
-   (5 localities per city), 90 AQI records (3 days x 30 stations), 8 multi-city
+   it creates and populates all 4 .DAT files with 48 stations across 6 Indian cities
+   (8 localities per city), 144 AQI records (3 days x 48 stations), 8 multi-city
    industrial units, and 8 sample emission audits.
 */
 void loadSampleData() {
@@ -279,100 +279,138 @@ void loadSampleData() {
 
     int i, j, d;
 
-    AirStation sampleStations[30] = {
-        /* Mumbai (5 stations) */
+    AirStation sampleStations[48] = {
+        /* Mumbai (8 stations) */
         {101, "Colaba",               "Mumbai"},
         {102, "Worli",                "Mumbai"},
         {103, "Bandra Kurla Complex", "Mumbai"},
         {104, "Andheri East",         "Mumbai"},
         {105, "Deonar",               "Mumbai"},
-        /* Delhi (5 stations) */
+        {131, "Borivali East",        "Mumbai"},
+        {132, "Kurla",                "Mumbai"},
+        {133, "Powai",                "Mumbai"},
+        /* Delhi (8 stations) */
         {106, "Anand Vihar",          "Delhi"},
         {107, "RK Puram",             "Delhi"},
         {108, "Dwarka",               "Delhi"},
         {109, "Punjabi Bagh",         "Delhi"},
         {110, "ITO",                  "Delhi"},
-        /* Bengaluru (5 stations) */
+        {134, "Rohini",               "Delhi"},
+        {135, "Connaught Place",      "Delhi"},
+        {136, "Okhla Phase II",       "Delhi"},
+        /* Bengaluru (8 stations) */
         {111, "Whitefield",           "Bengaluru"},
         {112, "Silk Board",           "Bengaluru"},
         {113, "Hebbal",               "Bengaluru"},
         {114, "Jayanagar",            "Bengaluru"},
         {115, "Peenya",               "Bengaluru"},
-        /* Pune (5 stations) */
+        {137, "Koramangala",          "Bengaluru"},
+        {138, "Indiranagar",          "Bengaluru"},
+        {139, "Electronic City",      "Bengaluru"},
+        /* Pune (8 stations) */
         {116, "Shivajinagar",         "Pune"},
         {117, "Hadapsar",             "Pune"},
         {118, "Hinjewadi",            "Pune"},
         {119, "Kothrud",              "Pune"},
         {120, "Pimpri-Chinchwad",     "Pune"},
-        /* Chennai (5 stations) */
+        {140, "Baner",                "Pune"},
+        {141, "Viman Nagar",          "Pune"},
+        {142, "Wakad",                "Pune"},
+        /* Chennai (8 stations) */
         {121, "Velachery",            "Chennai"},
         {122, "Manali",               "Chennai"},
         {123, "Adyar",                "Chennai"},
         {124, "Anna Nagar",           "Chennai"},
         {125, "Guindy",               "Chennai"},
-        /* Hyderabad (5 stations) */
+        {143, "T. Nagar",             "Chennai"},
+        {144, "Tambaram",             "Chennai"},
+        {145, "Perambur",             "Chennai"},
+        /* Hyderabad (8 stations) */
         {126, "Jubilee Hills",        "Hyderabad"},
         {127, "Sanathnagar",          "Hyderabad"},
         {128, "Gachibowli",           "Hyderabad"},
         {129, "Secunderabad",         "Hyderabad"},
-        {130, "Uppal",                "Hyderabad"}
+        {130, "Uppal",                "Hyderabad"},
+        {146, "Banjara Hills",        "Hyderabad"},
+        {147, "Madhapur",             "Hyderabad"},
+        {148, "Kukatpally",           "Hyderabad"}
     };
 
-    float baseReadings[30][8] = {
-        /* Mumbai: PM10, PM2.5, NO2, O3, CO, SO2, NH3, Pb */
+    float baseReadings[48][8] = {
+        /* Mumbai (8): PM10, PM2.5, NO2, O3, CO, SO2, NH3, Pb */
         {54.0,  33.0, 22.0, 38.0, 0.7, 11.0, 18.0, 0.2},
         {78.0,  47.0, 30.0, 48.0, 0.8, 15.0, 22.0, 0.2},
         {146.0, 68.0, 50.0, 58.0, 1.4, 20.0, 34.0, 0.4},
         {148.0, 70.0, 48.0, 54.0, 1.3, 19.0, 32.0, 0.4},
         {184.0, 77.0, 58.0, 62.0, 1.6, 26.0, 40.0, 0.5},
-        /* Delhi */
+        {71.0,  39.0, 27.0, 44.0, 0.8, 13.0, 20.0, 0.2},
+        {156.0, 71.0, 52.0, 56.0, 1.4, 21.0, 35.0, 0.4},
+        {82.0,  46.0, 29.0, 46.0, 0.8, 14.0, 21.0, 0.2},
+        /* Delhi (8) */
         {310.0, 165.0, 82.0, 68.0, 2.4, 28.0, 52.0, 0.7},
         {245.0, 118.0, 66.0, 60.0, 1.9, 22.0, 42.0, 0.6},
         {215.0, 102.0, 58.0, 56.0, 1.7, 19.0, 38.0, 0.5},
         {272.0, 136.0, 72.0, 64.0, 2.1, 25.0, 46.0, 0.6},
         {286.0, 144.0, 78.0, 62.0, 2.2, 24.0, 48.0, 0.6},
-        /* Bengaluru */
+        {268.0, 132.0, 70.0, 62.0, 2.0, 24.0, 44.0, 0.6},
+        {228.0, 110.0, 64.0, 58.0, 1.8, 21.0, 40.0, 0.5},
+        {294.0, 152.0, 80.0, 66.0, 2.3, 27.0, 49.0, 0.7},
+        /* Bengaluru (8) */
         {62.0,  34.0, 26.0, 42.0, 0.7, 10.0, 16.0, 0.2},
         {88.0,  49.0, 38.0, 48.0, 1.0, 14.0, 22.0, 0.3},
         {58.0,  31.0, 22.0, 40.0, 0.6,  9.0, 15.0, 0.2},
         {46.0,  25.0, 18.0, 36.0, 0.5,  8.0, 14.0, 0.1},
         {112.0, 61.0, 44.0, 52.0, 1.2, 18.0, 28.0, 0.3},
-        /* Pune */
+        {76.0,  42.0, 31.0, 44.0, 0.8, 12.0, 19.0, 0.2},
+        {71.0,  38.0, 28.0, 43.0, 0.8, 11.0, 18.0, 0.2},
+        {96.0,  53.0, 39.0, 49.0, 1.1, 16.0, 25.0, 0.3},
+        /* Pune (8) */
         {96.0,  52.0, 34.0, 46.0, 0.9, 14.0, 24.0, 0.3},
         {128.0, 64.0, 42.0, 50.0, 1.1, 17.0, 29.0, 0.3},
         {74.0,  40.0, 28.0, 44.0, 0.8, 12.0, 19.0, 0.2},
         {68.0,  37.0, 24.0, 41.0, 0.7, 11.0, 18.0, 0.2},
         {138.0, 69.0, 46.0, 54.0, 1.3, 21.0, 32.0, 0.4},
-        /* Chennai */
+        {82.0,  44.0, 30.0, 45.0, 0.8, 13.0, 21.0, 0.2},
+        {104.0, 56.0, 37.0, 48.0, 1.0, 16.0, 26.0, 0.3},
+        {112.0, 58.0, 38.0, 49.0, 1.0, 17.0, 27.0, 0.3},
+        /* Chennai (8) */
         {66.0,  35.0, 24.0, 42.0, 0.7, 12.0, 20.0, 0.2},
         {152.0, 72.0, 52.0, 58.0, 1.5, 29.0, 36.0, 0.4},
         {48.0,  26.0, 19.0, 35.0, 0.5,  9.0, 14.0, 0.1},
         {72.0,  39.0, 27.0, 44.0, 0.8, 13.0, 21.0, 0.2},
         {94.0,  51.0, 36.0, 47.0, 1.0, 16.0, 24.0, 0.3},
-        /* Hyderabad */
+        {84.0,  45.0, 32.0, 46.0, 0.9, 15.0, 22.0, 0.2},
+        {57.0,  30.0, 21.0, 39.0, 0.6, 10.0, 16.0, 0.2},
+        {108.0, 57.0, 39.0, 50.0, 1.1, 18.0, 26.0, 0.3},
+        /* Hyderabad (8) */
         {61.0,  32.0, 22.0, 39.0, 0.6, 10.0, 17.0, 0.2},
         {134.0, 66.0, 45.0, 53.0, 1.2, 22.0, 30.0, 0.4},
         {79.0,  43.0, 30.0, 45.0, 0.8, 13.0, 21.0, 0.2},
         {91.0,  49.0, 35.0, 47.0, 0.9, 15.0, 24.0, 0.3},
-        {118.0, 61.0, 41.0, 51.0, 1.1, 19.0, 28.0, 0.3}
+        {118.0, 61.0, 41.0, 51.0, 1.1, 19.0, 28.0, 0.3},
+        {68.0,  36.0, 25.0, 41.0, 0.7, 11.0, 18.0, 0.2},
+        {102.0, 54.0, 37.0, 49.0, 1.0, 16.0, 25.0, 0.3},
+        {124.0, 62.0, 43.0, 52.0, 1.2, 20.0, 29.0, 0.3}
     };
+
+    int sampleCount = (int)(sizeof(sampleStations) / sizeof(sampleStations[0]));
 
     /* 3-day multiplier so sample data shows an improving/changing trend in history */
     char sampleDates[3][12] = {"22-11-2026", "23-11-2026", "24-11-2026"};
     float dayScale[3] = {1.12, 1.05, 1.00};
 
-    /* Write all 30 AirStation structs in one binary write */
+    /* Write all 48 AirStation structs in one binary write */
     fp = openDataFile(STATION_FILE, "wb");
     if (fp != NULL) {
-        fwrite(sampleStations, sizeof(AirStation), 30, fp);
+        fwrite(sampleStations, sizeof(AirStation), (size_t)sampleCount, fp);
         fclose(fp);
     }
 
-    /* Generate 3 days x 30 stations = 90 AQIRecord entries and write to AQI_DATA.DAT */
+    /* Generate 3 days x 48 stations = 144 AQIRecord entries and write to AQI_DATA.DAT */
     fp = openDataFile(AQI_FILE, "wb");
     if (fp != NULL) {
         for (d = 0; d < 3; d++) {
-            for (i = 0; i < 30; i++) {
+            for (i = 0; i < sampleCount; i++) {
                 AQIRecord r;
                 r.stationID = sampleStations[i].stationID;
                 strcpy(r.date, sampleDates[d]);

@@ -23,7 +23,7 @@ let currentHistoryDays = 7;
 let currentHistoryMetric = 'aqi';
 let lastHistoryDailyData = [];
 
-/* Built-in coordinate lookup for all 6 seeded Indian cities & 30 localities (plus geocoding fallback) */
+/* Built-in coordinate lookup for all 6 seeded Indian cities & 48 localities (plus geocoding fallback) */
 const INDIA_COORDS_BY_NAME = {
     /* Mumbai */
     "colaba": { lat: 18.9067, lon: 72.8147 },
@@ -51,30 +51,45 @@ const INDIA_COORDS_BY_NAME = {
     "dwarka": { lat: 28.5921, lon: 77.0460 },
     "punjabi bagh": { lat: 28.6619, lon: 77.1242 },
     "ito": { lat: 28.6289, lon: 77.2405 },
+    "rohini": { lat: 28.7041, lon: 77.1025 },
+    "connaught place": { lat: 28.6315, lon: 77.2167 },
+    "okhla": { lat: 28.5355, lon: 77.2732 },
     /* Bengaluru */
     "whitefield": { lat: 12.9698, lon: 77.7500 },
     "silk board": { lat: 12.9177, lon: 77.6238 },
     "hebbal": { lat: 13.0358, lon: 77.5970 },
     "jayanagar": { lat: 12.9308, lon: 77.5838 },
     "peenya": { lat: 13.0285, lon: 77.5197 },
+    "koramangala": { lat: 12.9352, lon: 77.6245 },
+    "indiranagar": { lat: 12.9784, lon: 77.6408 },
+    "electronic city": { lat: 12.8452, lon: 77.6602 },
     /* Pune */
     "shivajinagar": { lat: 18.5308, lon: 73.8475 },
     "hadapsar": { lat: 18.5089, lon: 73.9259 },
     "hinjewadi": { lat: 18.5913, lon: 73.7389 },
     "kothrud": { lat: 18.5074, lon: 73.8077 },
     "pimpri": { lat: 18.6298, lon: 73.7997 },
+    "baner": { lat: 18.5590, lon: 73.7868 },
+    "viman nagar": { lat: 18.5679, lon: 73.9143 },
+    "wakad": { lat: 18.5987, lon: 73.7688 },
     /* Chennai */
     "velachery": { lat: 12.9815, lon: 80.2180 },
     "manali": { lat: 13.1667, lon: 80.2667 },
     "adyar": { lat: 13.0012, lon: 80.2565 },
     "anna nagar": { lat: 13.0850, lon: 80.2101 },
     "guindy": { lat: 13.0067, lon: 80.2206 },
+    "t. nagar": { lat: 13.0418, lon: 80.2341 },
+    "tambaram": { lat: 12.9249, lon: 80.1000 },
+    "perambur": { lat: 13.1188, lon: 80.2332 },
     /* Hyderabad */
     "jubilee hills": { lat: 17.4326, lon: 78.4071 },
     "sanathnagar": { lat: 17.4563, lon: 78.4437 },
     "gachibowli": { lat: 17.4401, lon: 78.3489 },
     "secunderabad": { lat: 17.4399, lon: 78.4983 },
     "uppal": { lat: 17.4023, lon: 78.5602 },
+    "banjara hills": { lat: 17.4156, lon: 78.4347 },
+    "madhapur": { lat: 17.4486, lon: 78.3908 },
+    "kukatpally": { lat: 17.4849, lon: 78.4138 },
     /* City Fallbacks */
     "mumbai": { lat: 19.0760, lon: 72.8777 },
     "delhi": { lat: 28.6139, lon: 77.2090 },
@@ -640,62 +655,156 @@ function calcCPCBFromDaily(pm10, pm25, no2, o3, coMg, so2) {
     return Math.max(...subs);
 }
 
-/* Tailored Actionable Health Recommendations */
-function updateHealthActionCards(aqi, culprit, cAdvisory) {
-    const v = parseInt(aqi);
-    let mask = '', exercise = '', home = '', sensitive = '';
-
-    if (isNaN(v) || v < 0) {
-        mask = exercise = home = sensitive = 'Insufficient data for this locality. Check nearby Mumbai stations.';
-    } else if (v <= 50) {
-        mask = 'No mask needed. Air is clean and well within CPCB safe limits.';
-        exercise = 'Ideal for outdoor running, cycling, and open-air sports.';
-        home = 'Open windows freely for fresh cross-ventilation throughout the day.';
-        sensitive = 'Safe for children, seniors, and asthma patients without restrictions.';
-    } else if (v <= 100) {
-        mask = 'Generally not required; optional surgical/N95 mask in dense road traffic.';
-        exercise = 'Safe for normal outdoor workouts. Prefer morning hours before rush traffic.';
-        home = 'Good for natural ventilation; keep street-facing windows shut during peak rush hour.';
-        sensitive = 'Unusually sensitive individuals with asthma should keep rescue inhalers handy.';
-    } else if (v <= 200) {
-        mask = 'Recommended N95/FFP2 mask during long commutes, two-wheeler rides, or dusty zones.';
-        exercise = 'Shorten intense outdoor cardio. Switch long runs to indoor gyms or early mornings.';
-        home = 'Close windows facing main roads; run an air purifier in bedrooms if available.';
-        sensitive = 'Children, elderly, and people with lung or heart conditions should reduce outdoor exertion.';
-    } else if (v <= 300) {
-        mask = 'Wear a well-fitted N95 mask whenever stepping outside for more than 15 minutes.';
-        exercise = 'Avoid outdoor jogging or heavy sports; shift all workouts indoors.';
-        home = 'Keep doors and windows sealed; run a HEPA air purifier on medium/high speed.';
-        sensitive = 'High risk for asthma, COPD, and heart patients — avoid unnecessary outdoor travel.';
-    } else if (v <= 400) {
-        mask = 'Mandatory N95/N99 mask outdoors. Cloth and surgical masks do not block fine particulates.';
-        exercise = 'Cancel all outdoor physical exertion immediately.';
-        home = 'Seal window gaps, avoid indoor smoke/incense, and run HEPA purifiers continuously.';
-        sensitive = 'Strict indoor stay advised for children, seniors, and anyone with respiratory conditions.';
-    } else {
-        mask = 'Emergency level: N95/N99 mask strictly mandatory even for brief outdoor exposure.';
-        exercise = 'Zero outdoor activity. Avoid strenuous indoor exercise without purified air.';
-        home = 'Create a clean-air room with sealed windows and continuous HEPA filtration.';
-        sensitive = 'Severe health hazard for all groups. Seek medical advice if experiencing shortness of breath.';
+/* Structured CPCB AQI health-action bands across 8 guidance dimensions + 6 risk tiers */
+const AQI_ADVICE_BANDS = [
+    {
+        max: 50,
+        tier: 1,
+        tierName: 'Low Risk (Good)',
+        urgency: 'Air quality is clean; enjoy full outdoor routines normally.',
+        mask: 'No mask needed. Air is clean and well within CPCB safe limits.',
+        exercise: 'Ideal for outdoor running, cycling, brisk walking, and open-air sports.',
+        home: 'Open windows freely for fresh cross-ventilation throughout the day.',
+        sensitive: 'Safe for children, seniors, and asthma patients without restrictions.',
+        commute: 'Two-wheeler rides, cycling, and open-window commuting are all safe.',
+        kids: 'Unrestricted school outdoor PT, playground games, and park visits.',
+        purifier: 'Air purifier not required; natural sunlight and cross-breeze suffice between 7 AM - 6 PM.',
+        recovery: 'Maintain normal 2.5L+ daily hydration and regular balanced meals.'
+    },
+    {
+        max: 100,
+        tier: 2,
+        tierName: 'Mild Exposure (Satisfactory)',
+        urgency: 'Acceptable air overall; minor caution during rush-hour road exposure.',
+        mask: 'Generally not required; optional surgical or N95 mask near dusty construction or dense traffic.',
+        exercise: 'Safe for normal outdoor workouts. Prefer morning hours (6-9 AM) away from main roads.',
+        home: 'Good for natural ventilation; close road-facing windows during peak evening rush hour.',
+        sensitive: 'Unusually sensitive individuals with asthma should keep rescue inhalers handy.',
+        commute: 'Keep cab windows half-up near major junctions; wash face after long two-wheeler trips.',
+        kids: 'Normal school outdoor activity allowed; hydrate children well during midday sun.',
+        purifier: 'Best natural ventilation window: 11 AM - 4 PM. Damp-mop floors instead of dry sweeping.',
+        recovery: 'Drink plenty of water; include Vitamin C fruits (amla, orange, guava) in daily diet.'
+    },
+    {
+        max: 200,
+        tier: 3,
+        tierName: 'Moderate Concern (Moderate)',
+        urgency: 'Breathing discomfort likely for sensitive groups; shorten prolonged outdoor exertion.',
+        mask: 'Wear a well-fitted N95/FFP2 mask during commutes, two-wheeler rides, and dusty stretches.',
+        exercise: 'Shorten intense outdoor cardio. Shift long runs or HIIT sessions to indoor gyms or parks.',
+        home: 'Keep arterial-road windows closed; run a HEPA air purifier in bedrooms at low-medium speed.',
+        sensitive: 'Children, elderly, and people with asthma, COPD, or heart conditions should pace outdoor time.',
+        commute: 'Switch car AC to recirculation mode; wear an N95 helmet liner or mask on bikes/autos.',
+        kids: 'Cap vigorous outdoor sports to 20-30 minutes; pause outdoor drills if children cough or wheeze.',
+        purifier: 'Ventilate briefly around 1-3 PM only if calmer outdoors; run HEPA purifier in sleeping zones.',
+        recovery: 'Increase fluids, consume ginger/turmeric warm drinks, and rinse nose/eyes after outdoor travel.'
+    },
+    {
+        max: 300,
+        tier: 4,
+        tierName: 'High Health Risk (Poor)',
+        urgency: 'Unhealthy on prolonged exposure; move exercise and family routines indoors.',
+        mask: 'Wear a snug N95 mask whenever stepping outside for more than 10-15 minutes.',
+        exercise: 'Avoid outdoor jogging, cycling, or field sports; move all workouts indoors.',
+        home: 'Keep doors and windows sealed; run a HEPA air purifier on medium-high speed.',
+        sensitive: 'High risk for asthma, COPD, pregnant women, and heart patients — avoid non-essential travel.',
+        commute: 'Avoid open two-wheelers or autos during traffic peaks; keep cab AC strictly on internal recirculation.',
+        kids: 'Move school PE, morning assemblies, and playgroups indoors until AQI drops below 200.',
+        purifier: 'Keep windows shut all day; wet-mop floors daily and avoid candles, agarbatti, or indoor fumes.',
+        recovery: 'Use warm saline nasal spray/gargles at night; eat antioxidant-rich greens, nuts, and omega-3 foods.'
+    },
+    {
+        max: 400,
+        tier: 5,
+        tierName: 'Severe Warning (Very Poor)',
+        urgency: 'Respiratory illness risk across population; minimize all outdoor exposure.',
+        mask: 'Mandatory N95/N99 mask outdoors. Cloth and surgical masks fail to block fine particulates.',
+        exercise: 'Cancel all outdoor physical exertion immediately; keep indoor movement light and gentle.',
+        home: 'Seal window & door gaps with draft strips, zero indoor smoke, and run HEPA purifiers 24x7.',
+        sensitive: 'Strict indoor stay advised for kids, seniors, and anyone with respiratory or cardiac conditions.',
+        commute: 'Work from home if feasible; cancel two-wheeler errands and avoid basement/tunnel bottlenecks.',
+        kids: 'Cancel all outdoor school activities; keep inhalers, spacers, and nebulizers checked and accessible.',
+        purifier: 'Set HEPA purifier to Turbo/High in occupied rooms; check pre-filters weekly for heavy soot load.',
+        recovery: 'Monitor resting breathlessness, use steam inhalation, stay hydrated, and consult a doctor if symptomatic.'
+    },
+    {
+        max: Infinity,
+        tier: 6,
+        tierName: 'Emergency Alert (Severe)',
+        urgency: 'Hazardous health emergency; protect indoor clean air continuously.',
+        mask: 'Emergency level: N95/N99 respirator strictly mandatory even for brief trips outside.',
+        exercise: 'Zero outdoor activity. Avoid strenuous indoor exercise unless inside a HEPA-filtered room.',
+        home: 'Maintain one sealed clean-air bedroom with continuous HEPA filtration and damp-cleaned surfaces.',
+        sensitive: 'Severe hazard for all groups. Seek immediate medical care for wheezing, chest tightness, or dizziness.',
+        commute: 'Defer all non-essential travel; strictly avoid open vehicles and congested industrial/highway corridors.',
+        kids: 'Keep children strictly indoors in filtered rooms; watch closely for persistent cough or fatigue.',
+        purifier: 'Run purifiers continuously on high CADR; ensure kitchen exhaust is used during cooking to avoid indoor spikes.',
+        recovery: 'Keep emergency medical contacts ready, stay well-hydrated, and avoid any indoor combustion or aerosols.'
     }
+];
+
+const INSUFFICIENT_ADVICE_BAND = {
+    tier: 0,
+    tierName: 'Insufficient Data',
+    urgency: 'Sensor coverage below 16h or offline; verify readings with nearby stations.',
+    mask: 'Insufficient data for this locality. Check nearby monitored stations or wear N95 in traffic.',
+    exercise: 'Insufficient sensor data. Gauge visible haze or check an adjacent station before vigorous runs.',
+    home: 'Insufficient data. Keep road-facing windows closed during peak traffic until fresh data syncs.',
+    sensitive: 'Insufficient data. Sensitive groups should keep standard precautions and rescue medication ready.',
+    commute: 'Check adjacent stations along your route before planning open two-wheeler commutes.',
+    kids: 'Verify nearby locality AQI before scheduling extended outdoor school sports.',
+    purifier: 'Use auto-mode on indoor air quality monitors or purifiers if haze is visible.',
+    recovery: 'Stay hydrated and click "Sync Live AQI" in Official Mode to refresh station sensors.'
+};
+
+/* Tailored Actionable Health Recommendations across 8 action cards + risk meter + 8 pollutants */
+function updateHealthActionCards(aqi, culprit, cAdvisory, riskTier = 0) {
+    const v = parseInt(aqi);
+    const band = (isNaN(v) || v < 0)
+        ? INSUFFICIENT_ADVICE_BAND
+        : (AQI_ADVICE_BANDS.find(b => v <= b.max) || AQI_ADVICE_BANDS[AQI_ADVICE_BANDS.length - 1]);
+
+    const resolvedTier = riskTier > 0 ? riskTier : band.tier;
 
     const culpritMap = {
-        'PM10': 'PM10 (coarse road & construction dust) is driving this locality’s AQI. Avoid active construction corridors and wear a mask near unpaved roads.',
-        'PM2.5': 'PM2.5 (fine combustion & vehicle exhaust particles) is the main culprit. These reach deep into lungs—prefer N95 filtration and avoid heavy traffic corridors.',
-        'NO2': 'NO2 (traffic & industrial combustion gas) is elevated. Stay away from idling traffic junctions and peak evening rush hours.',
-        'O3': 'Ground-level Ozone (O3) peaks in bright afternoon sunlight. Schedule outdoor errands for early morning or after sunset.',
-        'CO': 'Carbon Monoxide (CO) is elevated—avoid poorly ventilated basements, tunnels, and bumper-to-bumper traffic.',
-        'SO2': 'Sulphur Dioxide (SO2) from industrial fuel burning is elevated; asthma patients should stay indoors and keep windows shut.'
+        'PM10': 'PM10 (coarse road dust, soil resuspension & construction particulates) is driving this locality’s AQI. Avoid active construction corridors and wear an N95 mask near unpaved roads.',
+        'PM2.5': 'PM2.5 (ultrafine combustion, diesel exhaust & biomass smoke) is the primary culprit. These particles enter deep alveoli and bloodstream — rely on N95 filtration and HEPA indoor air.',
+        'NO2': 'NO2 (vehicular & thermal combustion gas) is elevated. Avoid idling traffic junctions, signal queues, and poorly ventilated underground parking.',
+        'O3': 'Ground-level Ozone (O3) spikes under strong afternoon sunlight. Complete outdoor errands or walks early morning or after sunset when ozone subsides.',
+        'CO': 'Carbon Monoxide (CO) is elevated — avoid congested tunnels, low-lying intersections, and enclosed basements with running engines.',
+        'SO2': 'Sulphur Dioxide (SO2) from industrial boilers and heavy fuel burning is elevated; asthma patients should remain indoors with sealed windows.',
+        'NH3': 'Ammonia (NH3) from waste decomposition, fertilizer handling, or industrial leaks is elevated; limit lingering near waste-processing zones and rinse eyes/throat if irritated.',
+        'Pb': 'Airborne Lead (Pb) from industrial metal smelting, battery recycling, or heavy dust is elevated; prevent barefoot/outdoor floor dust ingestion and wet-wipe surfaces often.'
     };
 
-    document.getElementById('advMask').textContent = mask;
-    document.getElementById('advExercise').textContent = exercise;
-    document.getElementById('advHome').textContent = home;
-    document.getElementById('advSensitive').textContent = sensitive;
-    document.getElementById('advCulpritTitle').textContent =
-        culprit && culprit !== 'NONE' ? `Primary Culprit: ${culprit}` : 'C Backend Health Summary';
-    document.getElementById('advCulpritText').textContent =
-        (culpritMap[culprit] || '') + (cAdvisory ? `  [C Engine Advisory: ${cAdvisory}]` : '');
+    const setElText = (id, text) => {
+        const el = document.getElementById(id);
+        if (el) el.textContent = text;
+    };
+
+    setElText('advRiskTierLabel', resolvedTier > 0
+        ? `CPCB Risk Tier: ${resolvedTier} / 6 • ${band.tierName}`
+        : `CPCB Risk Tier: -- / 6 • ${band.tierName}`);
+    setElText('advRiskUrgency', band.urgency);
+
+    document.querySelectorAll('#advRiskMeter .risk-seg').forEach(seg => {
+        const segTier = parseInt(seg.dataset.tier);
+        seg.classList.toggle('active', resolvedTier > 0 && segTier <= resolvedTier);
+    });
+
+    setElText('advMask', band.mask);
+    setElText('advExercise', band.exercise);
+    setElText('advHome', band.home);
+    setElText('advSensitive', band.sensitive);
+    setElText('advCommute', band.commute);
+    setElText('advKids', band.kids);
+    setElText('advPurifier', band.purifier);
+    setElText('advRecovery', band.recovery);
+
+    setElText('advCulpritTitle',
+        culprit && culprit !== 'NONE' ? `Primary Culprit: ${culprit}` : 'C Backend Health Summary');
+    setElText('advCulpritText',
+        (culpritMap[culprit] || '') + (cAdvisory ? `  [C Engine Advisory: ${cAdvisory}]` : ''));
 }
 
 /* ---------------- SMOOTH SCROLLING & SCROLL-SPY ---------------- */
@@ -1256,10 +1365,43 @@ async function fillStationFromLiveAPI() {
 }
 
 /* ---------------- CORE REPORT, DETAIL & ALERTS PARSERS ---------------- */
+function syncActiveCityPillsUI(city) {
+    const activeCity = (city || 'ALL').toLowerCase();
+    document.querySelectorAll('#heroCityPillBar .city-pill, #cityPillBar .city-pill').forEach(btn => {
+        const btnCity = (btn.dataset.city || 'ALL').toLowerCase();
+        btn.classList.toggle('active', btnCity === activeCity);
+    });
+}
+
+function populateCityPillBar(barEl, totalStations, compact = false) {
+    if (!barEl) return;
+    barEl.innerHTML = '';
+
+    const allBtn = document.createElement('button');
+    allBtn.type = 'button';
+    allBtn.dataset.city = 'ALL';
+    allBtn.className = 'city-pill' + (currentCityFilter === 'ALL' ? ' active' : '');
+    allBtn.innerHTML = `${compact ? 'All' : 'All Cities'} <span class="city-pill-badge">${totalStations}</span>`;
+    allBtn.onclick = () => selectCity('ALL');
+    barEl.appendChild(allBtn);
+
+    citySummariesCache.forEach(c => {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.dataset.city = c.city;
+        btn.className = 'city-pill' + (currentCityFilter.toLowerCase() === c.city.toLowerCase() ? ' active' : '');
+        const avgLabel = c.averageAqi != null ? Math.round(c.averageAqi) : 'N/A';
+        btn.innerHTML = `${escapeHtml(c.city)} <span class="city-pill-badge">${compact ? escapeHtml(avgLabel) : `AQI ${escapeHtml(avgLabel)}`}</span>`;
+        btn.onclick = () => selectCity(c.city);
+        barEl.appendChild(btn);
+    });
+}
+
 function selectCity(city) {
     currentCityFilter = city || 'ALL';
     const sel = document.getElementById('cityFilter');
     if (sel) sel.value = currentCityFilter;
+    syncActiveCityPillsUI(currentCityFilter);
     loadReport().then(() => {
         if (stationsCache.length > 0) {
             const firstId = stationsCache[0].id;
@@ -1271,7 +1413,6 @@ function selectCity(city) {
 }
 
 function renderCityPills() {
-    const bar = document.getElementById('cityPillBar');
     const sel = document.getElementById('cityFilter');
     if (sel) {
         const prev = currentCityFilter;
@@ -1285,26 +1426,9 @@ function renderCityPills() {
         sel.value = availableCitiesCache.includes(prev) ? prev : 'ALL';
     }
 
-    if (!bar) return;
-    bar.innerHTML = '';
-
     const totalStations = citySummariesCache.reduce((sum, c) => sum + (c.stationCount || 0), 0);
-    const allBtn = document.createElement('button');
-    allBtn.type = 'button';
-    allBtn.className = 'city-pill' + (currentCityFilter === 'ALL' ? ' active' : '');
-    allBtn.innerHTML = `All Cities <span class="city-pill-badge">${totalStations}</span>`;
-    allBtn.onclick = () => selectCity('ALL');
-    bar.appendChild(allBtn);
-
-    citySummariesCache.forEach(c => {
-        const btn = document.createElement('button');
-        btn.type = 'button';
-        btn.className = 'city-pill' + (currentCityFilter.toLowerCase() === c.city.toLowerCase() ? ' active' : '');
-        const avgLabel = c.averageAqi != null ? Math.round(c.averageAqi) : 'N/A';
-        btn.innerHTML = `${escapeHtml(c.city)} <span class="city-pill-badge">AQI ${escapeHtml(avgLabel)}</span>`;
-        btn.onclick = () => selectCity(c.city);
-        bar.appendChild(btn);
-    });
+    populateCityPillBar(document.getElementById('heroCityPillBar'), totalStations, true);
+    populateCityPillBar(document.getElementById('cityPillBar'), totalStations, false);
 }
 
 function renderAQITable() {
@@ -1532,7 +1656,7 @@ async function loadDetail(targetId = null, fillEditForm = false) {
     const hb = document.getElementById('detailHeaderBadge');
     hb.textContent = finalAqi >= 0 ? `AQI ${finalAqi} • ${finalCat}` : 'Insufficient Data';
     hb.className = `badge ${categoryClass(finalCat)}`;
-    updateHealthActionCards(finalAqi, culprit, cAdvisory);
+    updateHealthActionCards(finalAqi, culprit, cAdvisory, data.riskTier);
     if (chartRows.length > 0) renderPollutantBarChart(chartRows);
 }
 

@@ -507,6 +507,54 @@ footer.site-footer {
 .advice-card h4 { font-size: 0.92rem; color: #ffffff; margin-bottom: 5px; }
 .advice-card p { font-size: 0.84rem; color: #cbd5e1; line-height: 1.45; }
 
+.risk-meter-card {
+    margin-top: 14px;
+    padding: 12px 15px;
+    border-radius: 12px;
+    background: rgba(15, 23, 42, 0.72);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.risk-meter-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 9px;
+}
+
+.risk-tier-title {
+    font-size: 0.84rem;
+    font-weight: 800;
+    color: #ffffff;
+}
+
+.risk-urgency-text {
+    font-size: 0.82rem;
+    color: #cbd5e1;
+}
+
+.risk-segments {
+    display: grid;
+    grid-template-columns: repeat(6, 1fr);
+    gap: 6px;
+}
+
+.risk-seg {
+    height: 8px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.2);
+    transition: all 0.25s ease;
+}
+
+.risk-seg.active[data-tier="1"] { background: #22c55e; box-shadow: 0 0 10px rgba(34, 197, 94, 0.45); }
+.risk-seg.active[data-tier="2"] { background: #84cc16; box-shadow: 0 0 10px rgba(132, 204, 22, 0.45); }
+.risk-seg.active[data-tier="3"] { background: #eab308; box-shadow: 0 0 10px rgba(234, 179, 8, 0.45); }
+.risk-seg.active[data-tier="4"] { background: #f97316; box-shadow: 0 0 10px rgba(249, 115, 22, 0.45); }
+.risk-seg.active[data-tier="5"] { background: #ef4444; box-shadow: 0 0 10px rgba(239, 68, 68, 0.45); }
+.risk-seg.active[data-tier="6"] { background: #b91c1c; box-shadow: 0 0 10px rgba(185, 28, 28, 0.55); }
+
 /* Scale & Links */
 .scale-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
 .scale-item { padding: 14px; border-radius: 12px; font-size: 0.82rem; display: flex; flex-direction: column; gap: 5px; }
@@ -832,6 +880,43 @@ code { color: #38bdf8; font-family: Consolas, monospace; }
     padding: 1px 7px;
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.16);
+}
+
+.hero-city-switch {
+    width: 100%;
+    padding-bottom: 12px;
+    margin-bottom: 12px;
+    border-bottom: 1px solid rgba(148, 163, 184, 0.16);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 8px;
+}
+
+.hero-switch-label {
+    font-size: 0.7rem;
+    font-weight: 800;
+    letter-spacing: 1px;
+    text-transform: uppercase;
+    color: #38bdf8;
+}
+
+.hero-city-pills {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+}
+
+.hero-city-pills .city-pill {
+    padding: 5px 10px;
+    font-size: 0.75rem;
+}
+
+.hero-city-pills .city-pill-badge {
+    font-size: 0.68rem;
+    padding: 1px 6px;
 }
 
 .action-cell {

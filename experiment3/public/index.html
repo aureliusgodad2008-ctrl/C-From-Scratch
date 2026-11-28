@@ -96,6 +96,10 @@
 
                 <!-- Circular Ring Gauge Card -->
                 <div class="hero-gauge-box glass-card reveal revealed">
+                    <div class="hero-city-switch">
+                        <span class="hero-switch-label">Quick City Filter</span>
+                        <div id="heroCityPillBar" class="hero-city-pills" role="group" aria-label="Select city for live AQI gauge"></div>
+                    </div>
                     <span class="gauge-label" id="heroGaugeLabel">All Cities Average AQI</span>
                     <div class="aqi-ring-wrap">
                         <svg class="aqi-ring" viewBox="0 0 160 160">
@@ -290,7 +294,7 @@
             <div class="section-header">
                 <span class="section-tag">03 / PERSONAL PROTECTION &amp; SAFE LIMITS</span>
                 <h2>What You Should Do &amp; Pollutant Breakdown</h2>
-                <p>Select your Mumbai locality for instant <strong>mask, workout, ventilation, and sensitive-group recommendations</strong> plus all 8 CPCB pollutants.</p>
+                <p>Select any locality across India for instant <strong>risk tier, mask, workout, commute, kids/school, purifier, hydration, and culprit guidance</strong> plus all 8 CPCB pollutants.</p>
             </div>
 
             <div class="glass-card card-pad mb-20">
@@ -303,6 +307,21 @@
                 </div>
 
                 <div id="detailMeta" class="meta-bar">Select a locality above to load its personalized recommendations.</div>
+
+                <div id="advRiskMeter" class="risk-meter-card">
+                    <div class="risk-meter-head">
+                        <span id="advRiskTierLabel" class="risk-tier-title">CPCB Risk Tier: -- / 6</span>
+                        <span id="advRiskUrgency" class="risk-urgency-text">Loading personalized urgency profile...</span>
+                    </div>
+                    <div class="risk-segments" aria-label="CPCB 6-level risk meter">
+                        <span class="risk-seg" data-tier="1" title="Tier 1: Good (0-50)"></span>
+                        <span class="risk-seg" data-tier="2" title="Tier 2: Satisfactory (51-100)"></span>
+                        <span class="risk-seg" data-tier="3" title="Tier 3: Moderate (101-200)"></span>
+                        <span class="risk-seg" data-tier="4" title="Tier 4: Poor (201-300)"></span>
+                        <span class="risk-seg" data-tier="5" title="Tier 5: Very Poor (301-400)"></span>
+                        <span class="risk-seg" data-tier="6" title="Tier 6: Severe (401+)"></span>
+                    </div>
+                </div>
 
                 <div class="advice-grid" id="healthActionGrid">
                     <div class="advice-card">
@@ -324,6 +343,26 @@
                         <div class="advice-icon">❤️</div>
                         <h4>Sensitive Groups</h4>
                         <p id="advSensitive">Loading recommendation...</p>
+                    </div>
+                    <div class="advice-card">
+                        <div class="advice-icon">🚗</div>
+                        <h4>Commute &amp; Travel</h4>
+                        <p id="advCommute">Loading recommendation...</p>
+                    </div>
+                    <div class="advice-card">
+                        <div class="advice-icon">🎒</div>
+                        <h4>Kids &amp; Schools</h4>
+                        <p id="advKids">Loading recommendation...</p>
+                    </div>
+                    <div class="advice-card">
+                        <div class="advice-icon">🌬️</div>
+                        <h4>Purifier &amp; Clean Window</h4>
+                        <p id="advPurifier">Loading recommendation...</p>
+                    </div>
+                    <div class="advice-card">
+                        <div class="advice-icon">💧</div>
+                        <h4>Hydration &amp; Recovery</h4>
+                        <p id="advRecovery">Loading recommendation...</p>
                     </div>
                     <div class="advice-card advice-wide">
                         <div class="advice-icon">🎯</div>
