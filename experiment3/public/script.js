@@ -902,16 +902,28 @@ function exportAlertsCsv() {
     showToast('Exported industrial audit alerts to CSV.');
 }
 
-/* ---------------- API BRIDGE ---------------- */
+/* ---------------- API BRIDGE & CONCURRENCY CONTROL ---------------- */
+const activeRequestControllers = {};
+
+function createSupersedingSignal(key) {
+    if (activeRequestControllers[key]) {
+        activeRequestControllers[key].abort();
+    }
+    const controller = new AbortController();
+    activeRequestControllers[key] = controller;
+    return controller.signal;
+}
+
 /* Sends POST request to Server.java, displays formatted JSON in C Console, and handles 401 expiry */
-async function apiPost(endpoint, params = {}) {
+async function apiPost(endpoint, params = {}, signal = null) {
     const body = new URLSearchParams(params);
     const headers = { 'Content-Type': 'application/x-www-form-urlencoded' };
     if (officialSessionToken) headers['X-Session-Token'] = officialSessionToken;
     const res = await fetch(endpoint, {
         method: 'POST',
         headers,
-        body: body.toString()
+        body: body.toString(),
+        signal
     });
     const text = await res.text();
     const consoleEl = document.getElementById('rawConsole');
@@ -949,11 +961,20 @@ function toggleConsole() {
 }
 
 /* ---------------- CHARTS (Chart.js) ---------------- */
-function renderCityBarChart() {
-    if (typeof Chart === 'undefined') return;
-    const canvas = document.getElementById('cityBarChart');
-    if (!canvas) return;
+const CHART_DARK_THEME = {
+    gridColor: 'rgba(148,163,184,0.12)',
+    mutedTick: '#94a3b8'
+};
 
+function createDarkChart(existingChart, canvasId, config) {
+    if (typeof Chart === 'undefined') return existingChart;
+    const canvas = document.getElementById(canvasId);
+    if (!canvas) return existingChart;
+    if (existingChart) existingChart.destroy();
+    return new Chart(canvas, config);
+}
+
+function renderCityBarChart() {
     const isPhone = window.innerWidth < 640;
     const showCitiesOverview = currentCityFilter === 'ALL' && citySummariesCache.length > 1;
     const labels = showCitiesOverview
@@ -962,17 +983,15 @@ function renderCityBarChart() {
     const values = showCitiesOverview
         ? citySummariesCache.map(c => (c.averageAqi == null ? 0 : Math.round(Number(c.averageAqi))))
         : stationsCache.map(s => isNaN(parseInt(s.aqi)) ? 0 : parseInt(s.aqi));
-    const colors = values.map(v => aqiColorHex(v));
 
-    if (cityBarChart) cityBarChart.destroy();
-    cityBarChart = new Chart(canvas, {
+    cityBarChart = createDarkChart(cityBarChart, 'cityBarChart', {
         type: 'bar',
         data: {
             labels,
             datasets: [{
                 label: showCitiesOverview ? 'City Average CPCB AQI' : 'Locality CPCB AQI',
                 data: values,
-                backgroundColor: colors,
+                backgroundColor: values.map(v => aqiColorHex(v)),
                 borderRadius: 7,
                 maxBarThickness: isPhone ? 28 : 42
             }]
@@ -983,11 +1002,8 @@ function renderCityBarChart() {
             onClick: (_, elements) => {
                 if (elements.length > 0) {
                     const idx = elements[0].index;
-                    if (showCitiesOverview) {
-                        selectCity(citySummariesCache[idx].city);
-                    } else {
-                        inspectStation(stationsCache[idx].id);
-                    }
+                    if (showCitiesOverview) selectCity(citySummariesCache[idx].city);
+                    else inspectStation(stationsCache[idx].id);
                 }
             },
             plugins: {
@@ -1010,8 +1026,8 @@ function renderCityBarChart() {
                 },
                 y: {
                     beginAtZero: true,
-                    ticks: { color: '#94a3b8', font: { size: isPhone ? 10 : 11 } },
-                    grid: { color: 'rgba(148,163,184,0.12)' }
+                    ticks: { color: CHART_DARK_THEME.mutedTick, font: { size: isPhone ? 10 : 11 } },
+                    grid: { color: CHART_DARK_THEME.gridColor }
                 }
             }
         }
@@ -1019,22 +1035,14 @@ function renderCityBarChart() {
 }
 
 function renderPollutantBarChart(rows) {
-    if (typeof Chart === 'undefined') return;
-    const canvas = document.getElementById('pollutantBarChart');
-    if (!canvas) return;
-    const labels = rows.map(r => r.name);
-    const pcts = rows.map(r => r.pct);
-    const colors = rows.map(r => r.over ? '#ef4444' : (r.pct > 75 ? '#eab308' : '#22c55e'));
-
-    if (pollutantBarChart) pollutantBarChart.destroy();
-    pollutantBarChart = new Chart(canvas, {
+    pollutantBarChart = createDarkChart(pollutantBarChart, 'pollutantBarChart', {
         type: 'bar',
         data: {
-            labels,
+            labels: rows.map(r => r.name),
             datasets: [{
                 label: '% of CPCB Safe Limit',
-                data: pcts,
-                backgroundColor: colors,
+                data: rows.map(r => r.pct),
+                backgroundColor: rows.map(r => r.over ? '#ef4444' : (r.pct > 75 ? '#eab308' : '#22c55e')),
                 borderRadius: 6
             }]
         },
@@ -1054,8 +1062,8 @@ function renderPollutantBarChart(rows) {
                 x: {
                     beginAtZero: true,
                     suggestedMax: 120,
-                    ticks: { color: '#94a3b8', callback: v => v + '%' },
-                    grid: { color: 'rgba(148,163,184,0.12)' }
+                    ticks: { color: CHART_DARK_THEME.mutedTick, callback: v => v + '%' },
+                    grid: { color: CHART_DARK_THEME.gridColor }
                 },
                 y: { ticks: { color: '#e2e8f0', font: { weight: '600' } }, grid: { display: false } }
             }
@@ -1064,27 +1072,21 @@ function renderPollutantBarChart(rows) {
 }
 
 function renderHistoryLineChart() {
-    if (typeof Chart === 'undefined' || lastHistoryDailyData.length === 0) return;
-    const canvas = document.getElementById('historyLineChart');
-    if (!canvas) return;
-
-    const labels = lastHistoryDailyData.map(d => d.label);
+    if (lastHistoryDailyData.length === 0) return;
     const keyMap = {
         aqi: { field: 'aqi', label: 'Daily Avg Indian AQI (CPCB)', color: '#38bdf8' },
         pm25: { field: 'pm25', label: 'Daily Avg PM2.5 (µg/m³)', color: '#c084fc' },
         pm10: { field: 'pm10', label: 'Daily Avg PM10 (µg/m³)', color: '#fb923c' }
     };
     const cfg = keyMap[currentHistoryMetric] || keyMap.aqi;
-    const values = lastHistoryDailyData.map(d => d[cfg.field]);
 
-    if (historyLineChart) historyLineChart.destroy();
-    historyLineChart = new Chart(canvas, {
+    historyLineChart = createDarkChart(historyLineChart, 'historyLineChart', {
         type: 'line',
         data: {
-            labels,
+            labels: lastHistoryDailyData.map(d => d.label),
             datasets: [{
                 label: cfg.label,
-                data: values,
+                data: lastHistoryDailyData.map(d => d[cfg.field]),
                 borderColor: cfg.color,
                 backgroundColor: cfg.color + '28',
                 fill: true,
@@ -1101,8 +1103,8 @@ function renderHistoryLineChart() {
                 legend: { labels: { color: '#e2e8f0' } }
             },
             scales: {
-                x: { ticks: { color: '#94a3b8', maxTicksLimit: 10 }, grid: { color: 'rgba(148,163,184,0.08)' } },
-                y: { beginAtZero: true, ticks: { color: '#94a3b8' }, grid: { color: 'rgba(148,163,184,0.12)' } }
+                x: { ticks: { color: CHART_DARK_THEME.mutedTick, maxTicksLimit: 10 }, grid: { color: 'rgba(148,163,184,0.08)' } },
+                y: { beginAtZero: true, ticks: { color: CHART_DARK_THEME.mutedTick }, grid: { color: CHART_DARK_THEME.gridColor } }
             }
         }
     });
@@ -1152,12 +1154,43 @@ async function fetchLivePollutants(stations) {
     return mapped;
 }
 
+/* Pure aggregation helper: converts Open-Meteo hourly arrays into sorted CPCB daily averages */
+function aggregateDailyOpenMeteo(hourly) {
+    const h = hourly || {};
+    const times = h.time || [];
+    const byDay = {};
+
+    times.forEach((t, i) => {
+        const day = t.slice(0, 10);
+        if (!byDay[day]) byDay[day] = { pm10: [], pm25: [], no2: [], o3: [], co: [], so2: [] };
+        if (h.pm10?.[i] != null) byDay[day].pm10.push(h.pm10[i]);
+        if (h.pm2_5?.[i] != null) byDay[day].pm25.push(h.pm2_5[i]);
+        if (h.nitrogen_dioxide?.[i] != null) byDay[day].no2.push(h.nitrogen_dioxide[i]);
+        if (h.ozone?.[i] != null) byDay[day].o3.push(h.ozone[i]);
+        if (h.carbon_monoxide?.[i] != null) byDay[day].co.push(h.carbon_monoxide[i] / 1000);
+        if (h.sulphur_dioxide?.[i] != null) byDay[day].so2.push(h.sulphur_dioxide[i]);
+    });
+
+    const avgArr = arr => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : -1;
+    return Object.keys(byDay).sort().map(day => {
+        const d = byDay[day];
+        const pm10 = Number(avgArr(d.pm10).toFixed(1));
+        const pm25 = Number(avgArr(d.pm25).toFixed(1));
+        const aqi = calcCPCBFromDaily(pm10, pm25, avgArr(d.no2), avgArr(d.o3), avgArr(d.co), avgArr(d.so2));
+        const parts = day.split('-');
+        return { day, label: `${parts[2]}/${parts[1]}`, pm10, pm25, aqi };
+    });
+}
+
 async function loadApiPastHistory(showOverlay = false) {
     const id = document.getElementById('historyStationSelect').value;
     const station = stationsCache.find(s => s.id === id);
     if (!station) return;
 
+    const signal = createSupersedingSignal('apiHistory');
     const coords = await resolveCoordsForStation(station);
+    if (signal.aborted) return;
+
     const summaryEl = document.getElementById('historyApiSummary');
     summaryEl.textContent = `Fetching past ${currentHistoryDays} days of atmospheric history for ${station.place}...`;
 
@@ -1169,37 +1202,15 @@ async function loadApiPastHistory(showOverlay = false) {
         );
     }
 
+    let wasAborted = false;
     try {
         const url = `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${coords.lat}&longitude=${coords.lon}&hourly=pm10,pm2_5,nitrogen_dioxide,ozone,carbon_monoxide,sulphur_dioxide&past_days=${currentHistoryDays}&forecast_days=1&timezone=Asia%2FKolkata`;
-        const res = await fetch(url);
+        const res = await fetch(url, { signal });
         if (!res.ok) throw new Error('Historical API request failed');
         if (showOverlay) showApiLoader(`Processing CPCB Sub-Indices...`, `Aggregating daily trends for ${station.place}`, 85);
 
         const json = await res.json();
-        const h = json.hourly || {};
-        const times = h.time || [];
-
-        const byDay = {};
-        times.forEach((t, i) => {
-            const day = t.slice(0, 10);
-            if (!byDay[day]) byDay[day] = { pm10: [], pm25: [], no2: [], o3: [], co: [], so2: [] };
-            if (h.pm10?.[i] != null) byDay[day].pm10.push(h.pm10[i]);
-            if (h.pm2_5?.[i] != null) byDay[day].pm25.push(h.pm2_5[i]);
-            if (h.nitrogen_dioxide?.[i] != null) byDay[day].no2.push(h.nitrogen_dioxide[i]);
-            if (h.ozone?.[i] != null) byDay[day].o3.push(h.ozone[i]);
-            if (h.carbon_monoxide?.[i] != null) byDay[day].co.push(h.carbon_monoxide[i] / 1000);
-            if (h.sulphur_dioxide?.[i] != null) byDay[day].so2.push(h.sulphur_dioxide[i]);
-        });
-
-        const avgArr = arr => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : -1;
-        lastHistoryDailyData = Object.keys(byDay).sort().map(day => {
-            const d = byDay[day];
-            const pm10 = Number(avgArr(d.pm10).toFixed(1));
-            const pm25 = Number(avgArr(d.pm25).toFixed(1));
-            const aqi = calcCPCBFromDaily(pm10, pm25, avgArr(d.no2), avgArr(d.o3), avgArr(d.co), avgArr(d.so2));
-            const parts = day.split('-');
-            return { day, label: `${parts[2]}/${parts[1]}`, pm10, pm25, aqi };
-        });
+        lastHistoryDailyData = aggregateDailyOpenMeteo(json.hourly);
 
         const aqis = lastHistoryDailyData.map(d => d.aqi).filter(v => v >= 0);
         if (aqis.length === 0) {
@@ -1213,9 +1224,13 @@ async function loadApiPastHistory(showOverlay = false) {
         summaryEl.textContent = `${station.place} (${currentHistoryDays}-Day Open-Meteo History): Avg AQI ${avgAqi}  |  Best Day: ${minAqi}  |  Peak Day: ${maxAqi}`;
         renderHistoryLineChart();
     } catch (err) {
+        if (err && err.name === 'AbortError') {
+            wasAborted = true;
+            return;
+        }
         summaryEl.textContent = `Could not reach Open-Meteo archive (check internet). Showing C backend saved history below.`;
     } finally {
-        if (showOverlay) hideApiLoader();
+        if (showOverlay && !wasAborted) hideApiLoader();
     }
 }
 
@@ -1223,7 +1238,14 @@ async function loadStationHistory(targetId = null) {
     const id = targetId || document.getElementById('historyStationSelect').value;
     if (!id) return;
 
-    const data = await apiPost('/api/history', { id });
+    let data;
+    try {
+        data = await apiPost('/api/history', { id }, createSupersedingSignal('cHistory'));
+    } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        throw err;
+    }
+
     const tbody = document.getElementById('cHistoryTableBody');
     const summaryEl = document.getElementById('cHistorySummary');
     tbody.innerHTML = '';
@@ -1402,8 +1424,8 @@ function selectCity(city) {
     const sel = document.getElementById('cityFilter');
     if (sel) sel.value = currentCityFilter;
     syncActiveCityPillsUI(currentCityFilter);
-    loadReport().then(() => {
-        if (stationsCache.length > 0) {
+    loadReport().then(ok => {
+        if (ok && stationsCache.length > 0) {
             const firstId = stationsCache[0].id;
             loadDetail(firstId);
             loadStationHistory(firstId);
@@ -1452,7 +1474,7 @@ function renderAQITable() {
         const tr = document.createElement('tr');
         const idSafe = escapeHtml(s.id);
         const delBtn = officialSessionToken
-            ? `<button class="btn btn-danger btn-small" onclick="deleteStation('${idSafe}')">Delete</button>`
+            ? `<button type="button" class="btn btn-danger btn-small" data-action="delete" data-id="${idSafe}">Delete</button>`
             : '';
         tr.innerHTML = `
             <td data-label="ID">${idSafe}</td>
@@ -1463,8 +1485,8 @@ function renderAQITable() {
             <td data-label="AQI"><strong>${escapeHtml(s.aqi)}</strong></td>
             <td data-label="Status"><span class="badge ${categoryClass(s.status)}">${escapeHtml(s.status)}</span></td>
             <td data-label="Actions" class="action-cell">
-                <button class="btn btn-glass btn-small" onclick="inspectStation('${idSafe}')">Inspect</button>
-                <button class="btn btn-glass btn-small" onclick="viewHistoryFor('${idSafe}')">Trends</button>
+                <button type="button" class="btn btn-glass btn-small" data-action="inspect" data-id="${idSafe}">Inspect</button>
+                <button type="button" class="btn btn-glass btn-small" data-action="trends" data-id="${idSafe}">Trends</button>
                 ${delBtn}
             </td>
         `;
@@ -1474,7 +1496,13 @@ function renderAQITable() {
 
 async function loadReport() {
     const params = currentCityFilter && currentCityFilter !== 'ALL' ? { city: currentCityFilter } : {};
-    const data = await apiPost('/api/report', params);
+    let data;
+    try {
+        data = await apiPost('/api/report', params, createSupersedingSignal('report'));
+    } catch (err) {
+        if (err && err.name === 'AbortError') return false;
+        throw err;
+    }
     const stations = data.stations || [];
     availableCitiesCache = data.cities || [];
     citySummariesCache = data.citySummaries || [];
@@ -1540,6 +1568,7 @@ async function loadReport() {
     renderAQITable();
     renderCityBarChart();
     populateStationDropdowns();
+    return true;
 }
 
 function populateStationDropdowns() {
@@ -1578,7 +1607,14 @@ async function loadDetail(targetId = null, fillEditForm = false) {
     const id = targetId || document.getElementById('detailStationSelect').value;
     if (!id) return;
 
-    const data = await apiPost('/api/detail', { id });
+    const signalKey = fillEditForm ? 'detailEdit' : 'detail';
+    let data;
+    try {
+        data = await apiPost('/api/detail', { id }, createSupersedingSignal(signalKey));
+    } catch (err) {
+        if (err && err.name === 'AbortError') return;
+        throw err;
+    }
 
     if (!fillEditForm) {
         document.getElementById('detailTableBody').innerHTML = '';
@@ -1730,22 +1766,24 @@ async function deleteStation(id) {
     const label = st ? `${st.place} (#${id})` : `#${id}`;
     if (!confirm(`Delete station ${label} and all its AQI history from .DAT files?`)) return;
 
-    const out = await apiPost('/api/delete-station', { id });
-    if (!out || !out.ok) {
-        showToast(out?.error || 'Could not delete station.', true);
-    } else {
-        showToast(`Deleted station ${label} (${out.removedHistory || 0} AQI records removed).`);
-        await loadReport();
-        if (stationsCache.length === 0 && currentCityFilter !== 'ALL') {
-            currentCityFilter = 'ALL';
+    await submitOfficialAction({
+        endpoint: '/api/delete-station',
+        payload: { id },
+        successMessage: out => ({ text: `Deleted station ${label} (${out.removedHistory || 0} AQI records removed).`, isError: false }),
+        errorFallback: 'Could not delete station.',
+        onSuccess: async () => {
             await loadReport();
+            if (stationsCache.length === 0 && currentCityFilter !== 'ALL') {
+                currentCityFilter = 'ALL';
+                await loadReport();
+            }
+            if (stationsCache.length > 0) {
+                await loadDetail(stationsCache[0].id);
+                await loadStationHistory(stationsCache[0].id);
+                loadApiPastHistory();
+            }
         }
-        if (stationsCache.length > 0) {
-            await loadDetail(stationsCache[0].id);
-            await loadStationHistory(stationsCache[0].id);
-            loadApiPastHistory();
-        }
-    }
+    });
 }
 
 async function deleteSelectedIndustry() {
@@ -1757,14 +1795,16 @@ async function deleteSelectedIndustry() {
     const label = ind ? `${ind.name} (#${id})` : `#${id}`;
     if (!confirm(`Delete industrial unit ${label} and all its audit logs from .DAT files?`)) return;
 
-    const out = await apiPost('/api/delete-industry', { id });
-    if (!out || !out.ok) {
-        showToast(out?.error || 'Could not delete industrial unit.', true);
-    } else {
-        showToast(`Deleted ${label} (${out.removedAudits || 0} audit records removed).`);
-        await loadIndustries();
-        await loadAlerts();
-    }
+    await submitOfficialAction({
+        endpoint: '/api/delete-industry',
+        payload: { id },
+        successMessage: out => ({ text: `Deleted ${label} (${out.removedAudits || 0} audit records removed).`, isError: false }),
+        errorFallback: 'Could not delete industrial unit.',
+        onSuccess: async () => {
+            await loadIndustries();
+            await loadAlerts();
+        }
+    });
 }
 
 function setOfficialMode(enabled) {
@@ -1810,7 +1850,23 @@ function initMobileNav() {
     });
 }
 
-/* ---------------- EVENT WIRING ---------------- */
+/* ---------------- SHARED OFFICIAL MUTATION & EVENT WIRING ---------------- */
+async function submitOfficialAction({ endpoint, payload, successMessage, errorFallback, onSuccess }) {
+    const out = await apiPost(endpoint, payload);
+    if (!out || !out.ok) {
+        showToast(out?.error || errorFallback, true);
+        return null;
+    }
+    if (typeof successMessage === 'function') {
+        const msgInfo = successMessage(out);
+        showToast(msgInfo.text, Boolean(msgInfo.isError));
+    } else if (successMessage) {
+        showToast(successMessage);
+    }
+    if (onSuccess) await onSuccess(out);
+    return out;
+}
+
 function bindDashboardEvents() {
     const cityFilterEl = document.getElementById('cityFilter');
     if (cityFilterEl) cityFilterEl.addEventListener('change', e => selectCity(e.target.value));
@@ -1822,6 +1878,18 @@ function bindDashboardEvents() {
         loadApiPastHistory();
         loadStationHistory(e.target.value);
     });
+
+    const aqiTableBodyEl = document.getElementById('aqiTableBody');
+    if (aqiTableBodyEl) {
+        aqiTableBodyEl.addEventListener('click', e => {
+            const btn = e.target.closest('button[data-action][data-id]');
+            if (!btn) return;
+            const id = btn.dataset.id;
+            if (btn.dataset.action === 'inspect') inspectStation(id);
+            else if (btn.dataset.action === 'trends') viewHistoryFor(id);
+            else if (btn.dataset.action === 'delete') deleteStation(id);
+        });
+    }
 
     document.querySelectorAll('#historyDaysGroup .seg-btn').forEach(btn => {
         btn.addEventListener('click', () => {
@@ -1867,7 +1935,7 @@ function bindDashboardEvents() {
             if (stationsCache.length > 0) loadDetail(document.getElementById('aqiStationSelect').value, true);
             showToast('Official Login verified by C backend! Official controls unlocked.');
         } else {
-            showToast('Wrong password! Staying in Public Mode.', true);
+            showToast(res?.error || 'Wrong password! Staying in Public Mode.', true);
         }
     });
 
@@ -1880,31 +1948,36 @@ function bindDashboardEvents() {
             hours: document.getElementById('aqiHours').value
         };
         for (let i = 0; i < 8; i++) payload['p' + i] = document.getElementById('p' + i).value;
-        const out = await apiPost('/api/' + mode, payload);
-        if (!out || !out.ok) {
-            showToast(out?.error || 'Could not update AQI. Open the C Console below.', true);
-        } else {
-            showToast('AQI saved & recalculated inside AQI_DATA.DAT via C!');
-            await loadReport();
-            await loadDetail();
-            await loadStationHistory();
-        }
+        await submitOfficialAction({
+            endpoint: '/api/' + mode,
+            payload,
+            successMessage: 'AQI saved & recalculated inside AQI_DATA.DAT via C!',
+            errorFallback: 'Could not update AQI. Open the C Console below.',
+            onSuccess: async () => {
+                await loadReport();
+                await loadDetail();
+                await loadStationHistory();
+            }
+        });
     });
 
     document.getElementById('stationForm').addEventListener('submit', async e => {
         e.preventDefault();
-        const out = await apiPost('/api/add-station', {
-            id: document.getElementById('stId').value,
-            name: document.getElementById('stName').value,
-            city: document.getElementById('stCity').value
+        await submitOfficialAction({
+            endpoint: '/api/add-station',
+            payload: {
+                id: document.getElementById('stId').value,
+                name: document.getElementById('stName').value,
+                city: document.getElementById('stCity').value
+            },
+            successMessage: 'New station saved in STATIONS.DAT!',
+            errorFallback: 'Could not add station.',
+            onSuccess: async () => {
+                e.target.reset();
+                document.getElementById('stCity').value = currentCityFilter !== 'ALL' ? currentCityFilter : 'Mumbai';
+                await loadReport();
+            }
         });
-        if (!out || !out.ok) showToast(out?.error || 'Could not add station.', true);
-        else {
-            showToast('New station saved in STATIONS.DAT!');
-            e.target.reset();
-            document.getElementById('stCity').value = currentCityFilter !== 'ALL' ? currentCityFilter : 'Mumbai';
-            await loadReport();
-        }
     });
 
     document.getElementById('industryForm').addEventListener('submit', async e => {
@@ -1916,13 +1989,16 @@ function bindDashboardEvents() {
             rate: document.getElementById('indRate').value
         };
         for (let i = 0; i < 5; i++) payload['l' + i] = document.getElementById('l' + i).value;
-        const out = await apiPost('/api/add-industry', payload);
-        if (!out || !out.ok) showToast(out?.error || 'Could not add industry.', true);
-        else {
-            showToast('Industrial unit saved to INDUSTRY.DAT!');
-            e.target.reset();
-            await loadIndustries();
-        }
+        await submitOfficialAction({
+            endpoint: '/api/add-industry',
+            payload,
+            successMessage: 'Industrial unit saved to INDUSTRY.DAT!',
+            errorFallback: 'Could not add industry.',
+            onSuccess: async () => {
+                e.target.reset();
+                await loadIndustries();
+            }
+        });
     });
 
     document.getElementById('editIndSelect').addEventListener('change', populateEditIndustryForm);
@@ -1936,12 +2012,13 @@ function bindDashboardEvents() {
             rate: document.getElementById('editIndRate').value
         };
         for (let i = 0; i < 5; i++) payload['l' + i] = document.getElementById('el' + i).value;
-        const out = await apiPost('/api/edit-industry', payload);
-        if (!out || !out.ok) showToast(out?.error || 'Could not update industry.', true);
-        else {
-            showToast('Industrial unit limits updated in INDUSTRY.DAT!');
-            await loadIndustries();
-        }
+        await submitOfficialAction({
+            endpoint: '/api/edit-industry',
+            payload,
+            successMessage: 'Industrial unit limits updated in INDUSTRY.DAT!',
+            errorFallback: 'Could not update industry.',
+            onSuccess: loadIndustries
+        });
     });
 
     document.getElementById('auditForm').addEventListener('submit', async e => {
@@ -1951,11 +2028,15 @@ function bindDashboardEvents() {
             date: document.getElementById('auditDate').value
         };
         for (let i = 0; i < 5; i++) payload['m' + i] = document.getElementById('m' + i).value;
-        const out = await apiPost('/api/audit', payload);
-        if (!out || !out.ok) showToast(out?.error || 'Audit failed.', true);
-        else if (out.violation) showToast('Audit logged: EMISSION VIOLATION DETECTED!', true);
-        else showToast('Audit logged: CLEAR (Within limits).');
-        await loadAlerts();
+        await submitOfficialAction({
+            endpoint: '/api/audit',
+            payload,
+            successMessage: out => out.violation
+                ? { text: 'Audit logged: EMISSION VIOLATION DETECTED!', isError: true }
+                : { text: 'Audit logged: CLEAR (Within limits).', isError: false },
+            errorFallback: 'Audit failed.',
+            onSuccess: loadAlerts
+        });
     });
 }
 

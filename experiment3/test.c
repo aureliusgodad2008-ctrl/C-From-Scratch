@@ -107,6 +107,22 @@ static int parseStrictFloat(const char *s, float *out) {
 }
 
 /*
+   copyBoundedStr():
+   Safely copies 'src' into fixed-size buffer 'dst' (up to dstSize - 1 bytes)
+   and always appends a '\0' terminator to prevent buffer overreads/truncation bugs.
+*/
+static void copyBoundedStr(char *dst, size_t dstSize, const char *src) {
+    size_t i = 0;
+    if (dst == NULL || dstSize == 0) return;
+    if (src != NULL) {
+        for (; i < dstSize - 1 && src[i] != '\0'; i++) {
+            dst[i] = src[i];
+        }
+    }
+    dst[i] = '\0';
+}
+
+/*
    readIntPrompt() / readFloatPrompt():
    Safe interactive terminal input helpers.
    When scanf() fails because the user typed letters (like "abc"), the invalid characters
@@ -546,37 +562,211 @@ void calculateAQI(AQIRecord *r) {
     }
 }
 
+/*
+   getBandIndex(aqi):
+   Maps any CPCB AQI score to a uniform index 0..6:
+     0 = Insufficient (<0), 1 = Good (0-50), 2 = Satisfactory (51-100),
+     3 = Moderate (101-200), 4 = Poor (201-300), 5 = Very Poor (301-400), 6 = Severe (401+)
+*/
+static int getBandIndex(int aqi) {
+    static const int upperBounds[5] = {50, 100, 200, 300, 400};
+    int i;
+    if (aqi < 0) return 0;
+    for (i = 0; i < 5; i++) {
+        if (aqi <= upperBounds[i]) return i + 1;
+    }
+    return 6;
+}
+
 /* Maps numeric AQI (0..500) to the 6 official CPCB category labels */
 const char* getCategory(int aqi) {
-    if (aqi < 0)    return "Insufficient";
-    if (aqi <= 50)  return "Good";
-    if (aqi <= 100) return "Satisfactory";
-    if (aqi <= 200) return "Moderate";
-    if (aqi <= 300) return "Poor";
-    if (aqi <= 400) return "Very Poor";
-    return "Severe";
+    static const char *labels[7] = {
+        "Insufficient", "Good", "Satisfactory", "Moderate", "Poor", "Very Poor", "Severe"
+    };
+    return labels[getBandIndex(aqi)];
 }
 
 /* Maps numeric AQI to a 1..6 severity score (0 if insufficient) */
 int getRiskTier(int aqi) {
-    if (aqi < 0)    return 0;
-    if (aqi <= 50)  return 1;
-    if (aqi <= 100) return 2;
-    if (aqi <= 200) return 3;
-    if (aqi <= 300) return 4;
-    if (aqi <= 400) return 5;
-    return 6;
+    return getBandIndex(aqi);
 }
 
 /* Returns a human-readable health recommendation based on the AQI score */
 const char* getHealthAdvisory(int aqi) {
-    if (aqi < 0)    return "Insufficient sensor readings; verify local monitoring status.";
-    if (aqi <= 50)  return "Clean air. Ideal for outdoor exercise and natural home ventilation.";
-    if (aqi <= 100) return "Acceptable air. Sensitive individuals should monitor minor symptoms.";
-    if (aqi <= 200) return "Moderate pollution. Asthma, lung, and heart patients should limit long exertion.";
-    if (aqi <= 300) return "Poor air. Wear an N95 mask outdoors and avoid heavy jogging near traffic.";
-    if (aqi <= 400) return "Very Poor air. Move workouts indoors, close windows, and run an air purifier.";
-    return "Severe emergency. Stay indoors, use HEPA filtration, and wear N95 if stepping out.";
+    static const char *advisories[7] = {
+        "Insufficient sensor readings; verify local monitoring status.",
+        "Clean air. Ideal for outdoor exercise and natural home ventilation.",
+        "Acceptable air. Sensitive individuals should monitor minor symptoms.",
+        "Moderate pollution. Asthma, lung, and heart patients should limit long exertion.",
+        "Poor air. Wear an N95 mask outdoors and avoid heavy jogging near traffic.",
+        "Very Poor air. Move workouts indoors, close windows, and run an air purifier.",
+        "Severe emergency. Stay indoors, use HEPA filtration, and wear N95 if stepping out."
+    };
+    return advisories[getBandIndex(aqi)];
+}
+
+/* ---------------- SINGLE-PASS PRELOAD, STATS & TREND HELPERS ---------------- */
+
+typedef struct {
+    int stationID;
+    AQIRecord latest;
+} PreloadedAQI;
+
+typedef struct {
+    int validCount;
+    int aboveSafe;
+    float totalAQI;
+    int minAQI;
+    int maxAQI;
+    char cleanestName[30];
+    char worstName[30];
+} AggregateStats;
+
+static void initAggregateStats(AggregateStats *agg) {
+    agg->validCount = 0;
+    agg->aboveSafe = 0;
+    agg->totalAQI = 0.0f;
+    agg->minAQI = 9999;
+    agg->maxAQI = -1;
+    copyBoundedStr(agg->cleanestName, sizeof(agg->cleanestName), "N/A");
+    copyBoundedStr(agg->worstName, sizeof(agg->worstName), "N/A");
+}
+
+static void updateAggregateStats(AggregateStats *agg, const char *stationName, int aqi) {
+    if (aqi < 0) return;
+    agg->validCount++;
+    agg->totalAQI += (float)aqi;
+    if (aqi > 100) agg->aboveSafe++;
+    if (aqi < agg->minAQI) {
+        agg->minAQI = aqi;
+        copyBoundedStr(agg->cleanestName, sizeof(agg->cleanestName), stationName);
+    }
+    if (aqi > agg->maxAQI) {
+        agg->maxAQI = aqi;
+        copyBoundedStr(agg->worstName, sizeof(agg->worstName), stationName);
+    }
+}
+
+/* Classifies overall historical AQI direction using +/-3 tolerance */
+static const char* computeTrendLabel(int validCount, int firstAQI, int lastAQI) {
+    if (validCount >= 2) {
+        if (lastAQI < firstAQI - 3) return "Improving";
+        if (lastAQI > firstAQI + 3) return "Worsening";
+        return "Stable";
+    }
+    if (validCount == 1) return "Single Reading";
+    return "Insufficient";
+}
+
+/*
+   preloadLatestAQIs():
+   Scans AQI_DATA.DAT once linearly (O(R)) instead of reopening the file once per station
+   (which previously caused S x R disk scans during full-city reports).
+   Caller owns *outList and must free(*outList). Returns 1 on success, 0 on OOM.
+*/
+static int preloadLatestAQIs(PreloadedAQI **outList, int *outCount) {
+    FILE *fp = openDataFile(AQI_FILE, "rb");
+    PreloadedAQI *list;
+    AQIRecord r;
+    int cap = 64, count = 0, i;
+
+    *outList = NULL;
+    *outCount = 0;
+    if (fp == NULL) return 1;
+
+    list = (PreloadedAQI*)malloc((size_t)cap * sizeof(PreloadedAQI));
+    if (list == NULL) {
+        fclose(fp);
+        return 0;
+    }
+
+    while (fread(&r, sizeof(AQIRecord), 1, fp) == 1) {
+        int foundIdx = -1;
+        for (i = 0; i < count; i++) {
+            if (list[i].stationID == r.stationID) {
+                foundIdx = i;
+                break;
+            }
+        }
+        if (foundIdx != -1) {
+            list[foundIdx].latest = r; /* Overwrite with newer chronological record */
+        } else {
+            if (count == cap) {
+                PreloadedAQI *grown;
+                cap *= 2;
+                grown = (PreloadedAQI*)realloc(list, (size_t)cap * sizeof(PreloadedAQI));
+                if (grown == NULL) {
+                    free(list);
+                    fclose(fp);
+                    return 0;
+                }
+                list = grown;
+            }
+            list[count].stationID = r.stationID;
+            list[count].latest = r;
+            count++;
+        }
+    }
+    fclose(fp);
+    *outList = list;
+    *outCount = count;
+    return 1;
+}
+
+static int findPreloadedAQI(const PreloadedAQI *list, int count, int stationID, AQIRecord *res) {
+    int i;
+    for (i = 0; i < count; i++) {
+        if (list[i].stationID == stationID) {
+            *res = list[i].latest;
+            return 1;
+        }
+    }
+    return 0;
+}
+
+/* Preloads INDUSTRY.DAT once linearly for O(1)-disk audit reporting */
+static int preloadIndustries(IndustryUnit **outList, int *outCount) {
+    FILE *fp = openDataFile(INDUSTRY_FILE, "rb");
+    IndustryUnit *list;
+    IndustryUnit u;
+    int cap = 16, count = 0;
+
+    *outList = NULL;
+    *outCount = 0;
+    if (fp == NULL) return 1;
+
+    list = (IndustryUnit*)malloc((size_t)cap * sizeof(IndustryUnit));
+    if (list == NULL) {
+        fclose(fp);
+        return 0;
+    }
+
+    while (fread(&u, sizeof(IndustryUnit), 1, fp) == 1) {
+        if (count == cap) {
+            IndustryUnit *grown;
+            cap *= 2;
+            grown = (IndustryUnit*)realloc(list, (size_t)cap * sizeof(IndustryUnit));
+            if (grown == NULL) {
+                free(list);
+                fclose(fp);
+                return 0;
+            }
+            list = grown;
+        }
+        list[count++] = u;
+    }
+    fclose(fp);
+    *outList = list;
+    *outCount = count;
+    return 1;
+}
+
+static const char* findPreloadedIndustryName(const IndustryUnit *list, int count, int industryID) {
+    int i;
+    for (i = 0; i < count; i++) {
+        if (list[i].industryID == industryID) return list[i].industryName;
+    }
+    return "Unknown";
 }
 
 /* ---------------- BINARY FILE SEARCH HELPERS ---------------- */
@@ -711,7 +901,7 @@ void addStation() {
    ID integer as its very first field (offset 0).
 */
 static int filterBinaryRecords(const char *fileName, size_t recSize, int targetId, int *removedCount) {
-    char origPath[512], tmpPath[520];
+    char origPath[512], tmpPath[520], bakPath[520];
     char buf[512];
     FILE *src, *dst;
     int removed = 0;
@@ -719,6 +909,7 @@ static int filterBinaryRecords(const char *fileName, size_t recSize, int targetI
     if (recSize > sizeof(buf)) return 0;
     buildDataPath(fileName, origPath, sizeof(origPath));
     snprintf(tmpPath, sizeof(tmpPath), "%s.TMP", origPath);
+    snprintf(bakPath, sizeof(bakPath), "%s.BAK", origPath);
 
     src = fopen(origPath, "rb");
     if (src == NULL) {
@@ -746,12 +937,23 @@ static int filterBinaryRecords(const char *fileName, size_t recSize, int targetI
     }
 
     fclose(src);
-    fclose(dst);
-
-    if (remove(origPath) != 0 || rename(tmpPath, origPath) != 0) {
+    if (fflush(dst) != 0 || fclose(dst) != 0) {
         remove(tmpPath);
         return 0;
     }
+
+    /* Preserve original as .BAK before swap so rename failures can roll back safely */
+    remove(bakPath);
+    if (rename(origPath, bakPath) != 0) {
+        remove(tmpPath);
+        return 0;
+    }
+    if (rename(tmpPath, origPath) != 0) {
+        rename(bakPath, origPath);
+        remove(tmpPath);
+        return 0;
+    }
+    remove(bakPath);
 
     if (removedCount != NULL) *removedCount = removed;
     return 1;
@@ -834,10 +1036,8 @@ static int updateIndustryById(int id, const char *name, const char *zone, const 
         return 0;
     }
 
-    strncpy(temp.industryName, name, sizeof(temp.industryName) - 1);
-    temp.industryName[sizeof(temp.industryName) - 1] = '\0';
-    strncpy(temp.zone, zone, sizeof(temp.zone) - 1);
-    temp.zone[sizeof(temp.zone) - 1] = '\0';
+    copyBoundedStr(temp.industryName, sizeof(temp.industryName), name);
+    copyBoundedStr(temp.zone, sizeof(temp.zone), zone);
     for (i = 0; i < 5; i++) temp.limits[i] = limits[i];
     temp.penaltyRate = rate;
 
@@ -872,6 +1072,10 @@ static int saveOrEditAQI(int isEdit, int id, const char *date, int hours, const 
         snprintf(errBuf, errSz, "Station not found.");
         return 0;
     }
+    if (date == NULL || date[0] == '\0') {
+        snprintf(errBuf, errSz, "Reading date is required.");
+        return 0;
+    }
     if (hours < 0 || hours > 24) {
         snprintf(errBuf, errSz, "Valid hours must be between 0 and 24.");
         return 0;
@@ -901,8 +1105,7 @@ static int saveOrEditAQI(int isEdit, int id, const char *date, int hours, const 
         }
 
         /* Safely copy date with guaranteed '\0' null-terminator, then recalculate AQI */
-        strncpy(rec.date, date, sizeof(rec.date) - 1);
-        rec.date[sizeof(rec.date) - 1] = '\0';
+        copyBoundedStr(rec.date, sizeof(rec.date), date);
         rec.dataHours = hours;
         for (i = 0; i < 8; i++) rec.pollutants[i] = vals[i];
         calculateAQI(&rec);
@@ -918,8 +1121,7 @@ static int saveOrEditAQI(int isEdit, int id, const char *date, int hours, const 
         fclose(fp);
     } else {
         rec.stationID = id;
-        strncpy(rec.date, date, sizeof(rec.date) - 1);
-        rec.date[sizeof(rec.date) - 1] = '\0';
+        copyBoundedStr(rec.date, sizeof(rec.date), date);
         rec.dataHours = hours;
         for (i = 0; i < 8; i++) rec.pollutants[i] = vals[i];
         calculateAQI(&rec);
@@ -1035,16 +1237,23 @@ void viewAQIReport() {
     FILE *fp = openDataFile(STATION_FILE, "rb");
     AirStation s;
     AQIRecord r;
-    int validStations = 0, aboveSafe = 0;
-    int minAQI = 9999, maxAQI = -1;
-    char cleanestName[30] = "N/A", worstName[30] = "N/A";
-    float totalAQI = 0.0, cityAvg;
+    PreloadedAQI *aqiCache = NULL;
+    int aqiCount = 0;
+    AggregateStats stats;
+    float cityAvg;
 
     printf("\n--- CURRENT STATION & CITY AQI REPORT ---\n");
     if (fp == NULL) {
         printf("No stations registered yet.\n");
         return;
     }
+
+    if (!preloadLatestAQIs(&aqiCache, &aqiCount)) {
+        fclose(fp);
+        printf("Memory allocation failed while loading AQI readings.\n");
+        return;
+    }
+    initAggregateStats(&stats);
 
     printf("%-5s %-21s %-8s %-7s %-8s %-6s %s\n",
            "ID", "Place / Station", "City", "PM10", "PM2.5", "AQI", "Status");
@@ -1053,7 +1262,7 @@ void viewAQIReport() {
     while (fread(&s, sizeof(AirStation), 1, fp) == 1) {
         printf("%-5d %-21s %-8s ", s.stationID, s.stationName, s.city);
 
-        if (!getLatestAQI(s.stationID, &r)) {
+        if (!findPreloadedAQI(aqiCache, aqiCount, s.stationID, &r)) {
             printf("%-7s %-8s %-6s No reading\n", "N/A", "N/A", "N/A");
             continue;
         }
@@ -1064,29 +1273,20 @@ void viewAQIReport() {
             printf("%-6s Insufficient\n", "N/A");
         } else {
             printf("%-6d %s\n", r.aqi, getCategory(r.aqi));
-            totalAQI += r.aqi;
-            validStations++;
-            if (r.aqi > 100) aboveSafe++;
-            if (r.aqi < minAQI) {
-                minAQI = r.aqi;
-                strcpy(cleanestName, s.stationName);
-            }
-            if (r.aqi > maxAQI) {
-                maxAQI = r.aqi;
-                strcpy(worstName, s.stationName);
-            }
+            updateAggregateStats(&stats, s.stationName, r.aqi);
         }
     }
     fclose(fp);
+    free(aqiCache);
 
     printf("-------------------------------------------------------------------------\n");
     printf("CPCB Safe Limits: PM10 <= 100 (Range 0-430+) | PM2.5 <= 60 (Range 0-250+)\n");
-    if (validStations >= 1) {
-        cityAvg = totalAQI / validStations;
+    if (stats.validCount >= 1) {
+        cityAvg = stats.totalAQI / stats.validCount;
         printf("Multi-City Average AQI (%d places): %.2f (%s)\n",
-               validStations, cityAvg, getCategory((int)(cityAvg + 0.5)));
+               stats.validCount, cityAvg, getCategory((int)(cityAvg + 0.5)));
         printf("Cleanest Area: %s (%d) | Worst Hotspot: %s (%d) | Above Safe (>100): %d\n",
-               cleanestName, minAQI, worstName, maxAQI, aboveSafe);
+               stats.cleanestName, stats.minAQI, stats.worstName, stats.maxAQI, stats.aboveSafe);
         printf("City Advisory: %s\n", getHealthAdvisory((int)(cityAvg + 0.5)));
     } else {
         printf("Summary: No valid stations found.\n");
@@ -1189,14 +1389,7 @@ void viewStationHistory() {
     fclose(fp);
 
     printf("-----------------------------------------------------------------\n");
-    /* Compare first and last AQI readings (+/-3 tolerance) to determine air quality trend */
-    if (validCount >= 2) {
-        if (lastAQI < firstAQI - 3)      trend = "Improving";
-        else if (lastAQI > firstAQI + 3) trend = "Worsening";
-        else                             trend = "Stable";
-    } else if (validCount == 1) {
-        trend = "Single Reading";
-    }
+    trend = computeTrendLabel(validCount, firstAQI, lastAQI);
 
     if (validCount > 0) {
         printf("History Summary: Records=%d | Min=%d | Max=%d | Avg=%.1f | Trend=%s\n",
@@ -1368,11 +1561,18 @@ void auditIndustry() {
 void viewAuditAlerts() {
     FILE *fp = openDataFile(AUDIT_FILE, "rb");
     AuditRecord a;
-    IndustryUnit u;
+    IndustryUnit *indCache = NULL;
+    int indCount = 0;
 
     printf("\n--- INDUSTRIAL AUDIT ALERTS ---\n");
     if (fp == NULL) {
         printf("No audits recorded yet.\n");
+        return;
+    }
+
+    if (!preloadIndustries(&indCache, &indCount)) {
+        fclose(fp);
+        printf("Memory allocation failed while loading industrial units.\n");
         return;
     }
 
@@ -1381,19 +1581,17 @@ void viewAuditAlerts() {
     printf("------------------------------------------------------------------------\n");
 
     while (fread(&a, sizeof(AuditRecord), 1, fp) == 1) {
-        printf("%-5d ", a.industryID);
-        if (getIndustry(a.industryID, &u))
-            printf("%-22s ", u.industryName);
-        else
-            printf("%-22s ", "Unknown");
-
-        printf("%-12s ", a.date);
+        printf("%-5d %-22s %-12s ",
+               a.industryID,
+               findPreloadedIndustryName(indCache, indCount, a.industryID),
+               a.date);
         if (a.violation == 1)
             printf("%-11s +%-9.2f %.2f\n", "VIOLATION", a.totalExcess, a.simulatedPenalty);
         else
             printf("%-11s %-10s 0.00\n", "CLEAR", "0.00");
     }
     fclose(fp);
+    free(indCache);
 }
 
 /* ---------------- MENUS & MAIN ---------------- */
@@ -1491,6 +1689,13 @@ static void printJsonStr(const char *s) {
     putchar('"');
 }
 
+/* Uniform JSON error emitter shared by all JSON API handlers */
+static void printJsonError(const char *msg) {
+    printf("{\"ok\":false,\"error\":");
+    printJsonStr(msg);
+    printf("}\n");
+}
+
 /* Verifies password via strcmp() == 0 (returns 1 if matched, 0 otherwise) */
 static int checkAuth(const char *pass) {
     return pass != NULL && strcmp(pass, getOfficialPassword()) == 0;
@@ -1513,13 +1718,7 @@ static int strEqualsIgnoreCase(const char *a, const char *b) {
 typedef struct {
     char city[25];
     int stationCount;
-    int validCount;
-    int aboveSafe;
-    float totalAQI;
-    int minAQI;
-    int maxAQI;
-    char cleanestName[30];
-    char worstName[30];
+    AggregateStats stats;
 } CityStat;
 
 /*
@@ -1529,20 +1728,27 @@ typedef struct {
 */
 static void jsonReport(const char *cityFilter) {
     FILE *fp = openDataFile(STATION_FILE, "rb");
+    PreloadedAQI *aqiCache = NULL;
+    int aqiCount = 0;
     AirStation s;
     AQIRecord r;
     CityStat cities[64];
+    AggregateStats globalStats;
     int cityCount = 0;
     int hasFilter = (cityFilter != NULL && cityFilter[0] != '\0' && !strEqualsIgnoreCase(cityFilter, "ALL"));
-    int first = 1, validStations = 0, aboveSafe = 0, i;
-    int minAQI = 9999, maxAQI = -1;
-    char cleanestName[30] = "N/A", worstName[30] = "N/A";
-    float totalAQI = 0.0f;
+    int first = 1, i;
+
+    if (!preloadLatestAQIs(&aqiCache, &aqiCount)) {
+        if (fp != NULL) fclose(fp);
+        printJsonError("Memory allocation failed while loading AQI records.");
+        return;
+    }
+    initAggregateStats(&globalStats);
 
     printf("{\"stations\":[");
     if (fp != NULL) {
         while (fread(&s, sizeof(AirStation), 1, fp) == 1) {
-            int hasReading = getLatestAQI(s.stationID, &r);
+            int hasReading = findPreloadedAQI(aqiCache, aqiCount, s.stationID, &r);
             int cIdx = -1;
 
             /* Record per-city stats across ALL cities regardless of active filter */
@@ -1556,28 +1762,12 @@ static void jsonReport(const char *cityFilter) {
                 cIdx = cityCount++;
                 snprintf(cities[cIdx].city, sizeof(cities[cIdx].city), "%s", s.city);
                 cities[cIdx].stationCount = 0;
-                cities[cIdx].validCount = 0;
-                cities[cIdx].aboveSafe = 0;
-                cities[cIdx].totalAQI = 0.0f;
-                cities[cIdx].minAQI = 9999;
-                cities[cIdx].maxAQI = -1;
-                strcpy(cities[cIdx].cleanestName, "N/A");
-                strcpy(cities[cIdx].worstName, "N/A");
+                initAggregateStats(&cities[cIdx].stats);
             }
             if (cIdx != -1) {
                 cities[cIdx].stationCount++;
                 if (hasReading && r.aqi >= 0) {
-                    cities[cIdx].validCount++;
-                    cities[cIdx].totalAQI += r.aqi;
-                    if (r.aqi > 100) cities[cIdx].aboveSafe++;
-                    if (r.aqi < cities[cIdx].minAQI) {
-                        cities[cIdx].minAQI = r.aqi;
-                        strcpy(cities[cIdx].cleanestName, s.stationName);
-                    }
-                    if (r.aqi > cities[cIdx].maxAQI) {
-                        cities[cIdx].maxAQI = r.aqi;
-                        strcpy(cities[cIdx].worstName, s.stationName);
-                    }
+                    updateAggregateStats(&cities[cIdx].stats, s.stationName, r.aqi);
                 }
             }
 
@@ -1604,22 +1794,13 @@ static void jsonReport(const char *cityFilter) {
                     printf("\"aqi\":%d,\"status\":", r.aqi);
                     printJsonStr(cat);
                     putchar('}');
-                    totalAQI += r.aqi;
-                    validStations++;
-                    if (r.aqi > 100) aboveSafe++;
-                    if (r.aqi < minAQI) {
-                        minAQI = r.aqi;
-                        strcpy(cleanestName, s.stationName);
-                    }
-                    if (r.aqi > maxAQI) {
-                        maxAQI = r.aqi;
-                        strcpy(worstName, s.stationName);
-                    }
+                    updateAggregateStats(&globalStats, s.stationName, r.aqi);
                 }
             }
         }
         fclose(fp);
     }
+    free(aqiCache);
 
     printf("],\"cities\":[");
     for (i = 0; i < cityCount; i++) {
@@ -1629,38 +1810,39 @@ static void jsonReport(const char *cityFilter) {
 
     printf("],\"citySummaries\":[");
     for (i = 0; i < cityCount; i++) {
+        AggregateStats *cs = &cities[i].stats;
         if (i > 0) putchar(',');
         printf("{\"city\":");
         printJsonStr(cities[i].city);
         printf(",\"stationCount\":%d,\"validCount\":%d,\"aboveSafe\":%d",
-               cities[i].stationCount, cities[i].validCount, cities[i].aboveSafe);
-        if (cities[i].validCount > 0) {
-            float avg = cities[i].totalAQI / cities[i].validCount;
+               cities[i].stationCount, cs->validCount, cs->aboveSafe);
+        if (cs->validCount > 0) {
+            float avg = cs->totalAQI / cs->validCount;
             int rnd = (int)(avg + 0.5f);
             printf(",\"averageAqi\":%.2f,\"category\":", avg);
             printJsonStr(getCategory(rnd));
             printf(",\"cleanest\":{\"name\":");
-            printJsonStr(cities[i].cleanestName);
-            printf(",\"aqi\":%d},\"worst\":{\"name\":", cities[i].minAQI);
-            printJsonStr(cities[i].worstName);
-            printf(",\"aqi\":%d}}", cities[i].maxAQI);
+            printJsonStr(cs->cleanestName);
+            printf(",\"aqi\":%d},\"worst\":{\"name\":", cs->minAQI);
+            printJsonStr(cs->worstName);
+            printf(",\"aqi\":%d}}", cs->maxAQI);
         } else {
             printf(",\"averageAqi\":null,\"category\":\"Insufficient\"}");
         }
     }
 
-    printf("],\"validCount\":%d,\"aboveSafe\":%d", validStations, aboveSafe);
+    printf("],\"validCount\":%d,\"aboveSafe\":%d", globalStats.validCount, globalStats.aboveSafe);
 
-    if (validStations >= 1) {
-        float cityAvg = totalAQI / validStations;
+    if (globalStats.validCount >= 1) {
+        float cityAvg = globalStats.totalAQI / globalStats.validCount;
         int rounded = (int)(cityAvg + 0.5f);
         printf(",\"cityAverage\":%.2f,\"cityCategory\":", cityAvg);
         printJsonStr(getCategory(rounded));
         printf(",\"cleanest\":{\"name\":");
-        printJsonStr(cleanestName);
-        printf(",\"aqi\":%d},\"worst\":{\"name\":", minAQI);
-        printJsonStr(worstName);
-        printf(",\"aqi\":%d},\"advisory\":", maxAQI);
+        printJsonStr(globalStats.cleanestName);
+        printf(",\"aqi\":%d},\"worst\":{\"name\":", globalStats.minAQI);
+        printJsonStr(globalStats.worstName);
+        printf(",\"aqi\":%d},\"advisory\":", globalStats.maxAQI);
         printJsonStr(getHealthAdvisory(rounded));
     } else {
         printf(",\"cityAverage\":null");
@@ -1769,13 +1951,7 @@ static void jsonHistory(int id) {
         fclose(fp);
     }
 
-    if (validCount >= 2) {
-        if (lastAQI < firstAQI - 3)      trend = "Improving";
-        else if (lastAQI > firstAQI + 3) trend = "Worsening";
-        else                             trend = "Stable";
-    } else if (validCount == 1) {
-        trend = "Single Reading";
-    }
+    trend = computeTrendLabel(validCount, firstAQI, lastAQI);
 
     printf("],\"count\":%d,\"validCount\":%d", count, validCount);
     if (validCount > 0) {
@@ -1788,15 +1964,22 @@ static void jsonHistory(int id) {
 /* Handles `--json alerts`: emits all factory audit records plus total violation count & penalty */
 static void jsonAlerts() {
     FILE *fp = openDataFile(AUDIT_FILE, "rb");
+    IndustryUnit *indCache = NULL;
+    int indCount = 0;
     AuditRecord a;
-    IndustryUnit u;
     int first = 1, violations = 0;
     float totalPenalty = 0.0f;
+
+    if (!preloadIndustries(&indCache, &indCount)) {
+        if (fp != NULL) fclose(fp);
+        printJsonError("Memory allocation failed while loading industrial units.");
+        return;
+    }
 
     printf("{\"alerts\":[");
     if (fp != NULL) {
         while (fread(&a, sizeof(AuditRecord), 1, fp) == 1) {
-            const char *indName = getIndustry(a.industryID, &u) ? u.industryName : "Unknown";
+            const char *indName = findPreloadedIndustryName(indCache, indCount, a.industryID);
             if (!first) putchar(',');
             first = 0;
             printf("{\"industryId\":%d,\"name\":", a.industryID);
@@ -1814,6 +1997,7 @@ static void jsonAlerts() {
         }
         fclose(fp);
     }
+    free(indCache);
     printf("],\"violations\":%d,\"totalPenalty\":%.2f}\n", violations, totalPenalty);
 }
 
@@ -1845,22 +2029,20 @@ static void jsonAddStation(int id, const char *name, const char *city) {
     AirStation s, temp;
     FILE *fp;
     if (id <= 0 || name == NULL || name[0] == '\0' || city == NULL || city[0] == '\0') {
-        printf("{\"ok\":false,\"error\":\"Valid station ID, name, and city are required.\"}\n");
+        printJsonError("Valid station ID, name, and city are required.");
         return;
     }
     if (getStation(id, &temp)) {
-        printf("{\"ok\":false,\"error\":\"Station ID already exists.\"}\n");
+        printJsonError("Station ID already exists.");
         return;
     }
     s.stationID = id;
-    strncpy(s.stationName, name, sizeof(s.stationName) - 1);
-    s.stationName[sizeof(s.stationName) - 1] = '\0';
-    strncpy(s.city, city, sizeof(s.city) - 1);
-    s.city[sizeof(s.city) - 1] = '\0';
+    copyBoundedStr(s.stationName, sizeof(s.stationName), name);
+    copyBoundedStr(s.city, sizeof(s.city), city);
 
     fp = openDataFile(STATION_FILE, "ab");
     if (fp == NULL) {
-        printf("{\"ok\":false,\"error\":\"Error opening station file.\"}\n");
+        printJsonError("Error opening station file.");
         return;
     }
     fwrite(&s, sizeof(AirStation), 1, fp);
@@ -1873,9 +2055,7 @@ static void jsonSaveAQI(int isEdit, int id, const char *date, int hours, float v
     AQIRecord rec;
     char err[128];
     if (!saveOrEditAQI(isEdit, id, date, hours, vals, &rec, err, sizeof(err))) {
-        printf("{\"ok\":false,\"error\":");
-        printJsonStr(err);
-        printf("}\n");
+        printJsonError(err);
         return;
     }
     printf("{\"ok\":true,\"aqi\":%d}\n", rec.aqi);
@@ -1889,7 +2069,7 @@ static void jsonSaveAQI(int isEdit, int id, const char *date, int hours, float v
 static void jsonSyncBatch(const char *date, int hours, int count, char *argv[], int startIdx) {
     int i, j, updated = 0;
     if (hours < 0 || hours > 24 || count <= 0) {
-        printf("{\"ok\":false,\"error\":\"Invalid batch hours or station count.\"}\n");
+        printJsonError("Invalid batch hours or station count.");
         return;
     }
     printf("{\"ok\":true,\"results\":[");
@@ -1923,30 +2103,28 @@ static void jsonAddIndustry(int id, const char *name, const char *zone, float li
     FILE *fp;
     int i;
     if (id <= 0 || name == NULL || name[0] == '\0' || zone == NULL || zone[0] == '\0' || rate < 0.0f) {
-        printf("{\"ok\":false,\"error\":\"Valid industry ID, name, zone, and non-negative penalty rate are required.\"}\n");
+        printJsonError("Valid industry ID, name, zone, and non-negative penalty rate are required.");
         return;
     }
     for (i = 0; i < 5; i++) {
         if (limits[i] < 0.0f) {
-            printf("{\"ok\":false,\"error\":\"Emission limits must be non-negative.\"}\n");
+            printJsonError("Emission limits must be non-negative.");
             return;
         }
     }
     if (getIndustry(id, &temp)) {
-        printf("{\"ok\":false,\"error\":\"Industry ID already exists.\"}\n");
+        printJsonError("Industry ID already exists.");
         return;
     }
     u.industryID = id;
-    strncpy(u.industryName, name, sizeof(u.industryName) - 1);
-    u.industryName[sizeof(u.industryName) - 1] = '\0';
-    strncpy(u.zone, zone, sizeof(u.zone) - 1);
-    u.zone[sizeof(u.zone) - 1] = '\0';
+    copyBoundedStr(u.industryName, sizeof(u.industryName), name);
+    copyBoundedStr(u.zone, sizeof(u.zone), zone);
     for (i = 0; i < 5; i++) u.limits[i] = limits[i];
     u.penaltyRate = rate;
 
     fp = openDataFile(INDUSTRY_FILE, "ab");
     if (fp == NULL) {
-        printf("{\"ok\":false,\"error\":\"Error opening industry file.\"}\n");
+        printJsonError("Error opening industry file.");
         return;
     }
     fwrite(&u, sizeof(IndustryUnit), 1, fp);
@@ -1958,9 +2136,7 @@ static void jsonAddIndustry(int id, const char *name, const char *zone, float li
 static void jsonEditIndustry(int id, const char *name, const char *zone, float limits[5], float rate) {
     char err[128];
     if (!updateIndustryById(id, name, zone, limits, rate, err, sizeof(err))) {
-        printf("{\"ok\":false,\"error\":");
-        printJsonStr(err);
-        printf("}\n");
+        printJsonError(err);
         return;
     }
     printf("{\"ok\":true}\n");
@@ -1971,9 +2147,7 @@ static void jsonDeleteStation(int id) {
     char err[128];
     int removed = 0;
     if (!deleteStationById(id, &removed, err, sizeof(err))) {
-        printf("{\"ok\":false,\"error\":");
-        printJsonStr(err);
-        printf("}\n");
+        printJsonError(err);
         return;
     }
     printf("{\"ok\":true,\"removedHistory\":%d}\n", removed);
@@ -1984,9 +2158,7 @@ static void jsonDeleteIndustry(int id) {
     char err[128];
     int removed = 0;
     if (!deleteIndustryById(id, &removed, err, sizeof(err))) {
-        printf("{\"ok\":false,\"error\":");
-        printJsonStr(err);
-        printf("}\n");
+        printJsonError(err);
         return;
     }
     printf("{\"ok\":true,\"removedAudits\":%d}\n", removed);
@@ -2001,18 +2173,17 @@ static void jsonAudit(int id, const char *date, float measured[5]) {
     float excess = 0.0f;
 
     if (!getIndustry(id, &u)) {
-        printf("{\"ok\":false,\"error\":\"Industrial unit not found.\"}\n");
+        printJsonError("Industrial unit not found.");
         return;
     }
     for (i = 0; i < 5; i++) {
         if (measured[i] < 0.0f) {
-            printf("{\"ok\":false,\"error\":\"Measured emissions must be non-negative.\"}\n");
+            printJsonError("Measured emissions must be non-negative.");
             return;
         }
     }
     a.industryID = id;
-    strncpy(a.date, date, sizeof(a.date) - 1);
-    a.date[sizeof(a.date) - 1] = '\0';
+    copyBoundedStr(a.date, sizeof(a.date), date);
     for (i = 0; i < 5; i++) {
         a.measured[i] = measured[i];
         float diff = measured[i] - u.limits[i];
@@ -2024,7 +2195,7 @@ static void jsonAudit(int id, const char *date, float measured[5]) {
 
     fp = openDataFile(AUDIT_FILE, "ab");
     if (fp == NULL) {
-        printf("{\"ok\":false,\"error\":\"Error opening audit file.\"}\n");
+        printJsonError("Error opening audit file.");
         return;
     }
     fwrite(&a, sizeof(AuditRecord), 1, fp);
@@ -2043,6 +2214,7 @@ static int runSelfTests() {
     AQIRecord r;
     int tmpInt = 0;
     float tmpFloat = 0.0f;
+    char smallBuf[6];
 
     /* 1. Sub-index breakpoint tests across CPCB bands */
     if (subIndexForPollutant(0, 50.0f) == 50) passed++; else failed++;
@@ -2076,6 +2248,14 @@ static int runSelfTests() {
     if (sizeof(AirStation) <= 512 && sizeof(AQIRecord) <= 512 &&
         sizeof(IndustryUnit) <= 512 && sizeof(AuditRecord) <= 512) passed++; else failed++;
 
+    /* 4. Band table parity & safe string/trend helpers */
+    if (getRiskTier(-1) == 0 && getRiskTier(50) == 1 && getRiskTier(51) == 2 &&
+        getRiskTier(450) == 6 && strcmp(getCategory(350), "Very Poor") == 0) passed++; else failed++;
+    copyBoundedStr(smallBuf, sizeof(smallBuf), "MumbaiCity");
+    if (strcmp(smallBuf, "Mumba") == 0 &&
+        strcmp(computeTrendLabel(3, 120, 90), "Improving") == 0 &&
+        strcmp(computeTrendLabel(2, 100, 102), "Stable") == 0) passed++; else failed++;
+
     printf("C Self-Tests: %d passed, %d failed\n", passed, failed);
     return failed == 0 ? 0 : 1;
 }
@@ -2092,7 +2272,7 @@ static int runJsonCli(int argc, char *argv[]) {
     const char *cmd;
     int id = 0, hours = 0, i;
     if (argc < 3) {
-        printf("{\"ok\":false,\"error\":\"Missing command.\"}\n");
+        printJsonError("Missing command.");
         return 1;
     }
     cmd = argv[2];
@@ -2117,28 +2297,25 @@ static int runJsonCli(int argc, char *argv[]) {
         if (argc >= 4 && checkAuth(argv[3])) {
             printf("{\"ok\":true}\n");
         } else {
-            printf("{\"ok\":false,\"error\":\"Wrong password.\"}\n");
+            printJsonError("Wrong password.");
         }
     } else if (strcmp(cmd, "industries") == 0) {
-        if (argc < 4 || !checkAuth(argv[3])) {
-            printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
-        } else {
-            jsonIndustries();
-        }
+        if (argc < 4 || !checkAuth(argv[3])) printJsonError("Unauthorized.");
+        else jsonIndustries();
     } else if (strcmp(cmd, "add-station") == 0 && argc >= 7) {
-        if (!checkAuth(argv[3])) printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
-        else if (!parseStrictInt(argv[4], &id)) printf("{\"ok\":false,\"error\":\"Invalid numeric station ID.\"}\n");
+        if (!checkAuth(argv[3])) printJsonError("Unauthorized.");
+        else if (!parseStrictInt(argv[4], &id)) printJsonError("Invalid numeric station ID.");
         else jsonAddStation(id, argv[5], argv[6]);
     } else if ((strcmp(cmd, "add-aqi") == 0 || strcmp(cmd, "edit-aqi") == 0) && argc >= 15) {
         if (!checkAuth(argv[3])) {
-            printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
+            printJsonError("Unauthorized.");
         } else if (!parseStrictInt(argv[4], &id) || !parseStrictInt(argv[6], &hours)) {
-            printf("{\"ok\":false,\"error\":\"Invalid numeric station ID or hours.\"}\n");
+            printJsonError("Invalid numeric station ID or hours.");
         } else {
             float vals[8];
             for (i = 0; i < 8; i++) {
                 if (!parseStrictFloat(argv[7 + i], &vals[i])) {
-                    printf("{\"ok\":false,\"error\":\"Invalid pollutant numeric value.\"}\n");
+                    printJsonError("Invalid pollutant numeric value.");
                     return 0;
                 }
             }
@@ -2147,23 +2324,23 @@ static int runJsonCli(int argc, char *argv[]) {
     } else if (strcmp(cmd, "sync-batch") == 0 && argc >= 15) {
         int remaining = argc - 6;
         if (!checkAuth(argv[3])) {
-            printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
+            printJsonError("Unauthorized.");
         } else if (!parseStrictInt(argv[5], &hours) || remaining % 9 != 0) {
-            printf("{\"ok\":false,\"error\":\"Invalid sync-batch payload.\"}\n");
+            printJsonError("Invalid sync-batch payload.");
         } else {
             jsonSyncBatch(argv[4], hours, remaining / 9, argv, 6);
         }
     } else if ((strcmp(cmd, "add-industry") == 0 || strcmp(cmd, "edit-industry") == 0) && argc >= 13) {
         float rate = 0.0f;
         if (!checkAuth(argv[3])) {
-            printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
+            printJsonError("Unauthorized.");
         } else if (!parseStrictInt(argv[4], &id) || !parseStrictFloat(argv[12], &rate)) {
-            printf("{\"ok\":false,\"error\":\"Invalid industry ID or penalty rate.\"}\n");
+            printJsonError("Invalid industry ID or penalty rate.");
         } else {
             float limits[5];
             for (i = 0; i < 5; i++) {
                 if (!parseStrictFloat(argv[7 + i], &limits[i])) {
-                    printf("{\"ok\":false,\"error\":\"Invalid emission limit value.\"}\n");
+                    printJsonError("Invalid emission limit value.");
                     return 0;
                 }
             }
@@ -2174,30 +2351,30 @@ static int runJsonCli(int argc, char *argv[]) {
             }
         }
     } else if (strcmp(cmd, "delete-station") == 0 && argc >= 5) {
-        if (!checkAuth(argv[3])) printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
-        else if (!parseStrictInt(argv[4], &id)) printf("{\"ok\":false,\"error\":\"Invalid station ID.\"}\n");
+        if (!checkAuth(argv[3])) printJsonError("Unauthorized.");
+        else if (!parseStrictInt(argv[4], &id)) printJsonError("Invalid station ID.");
         else jsonDeleteStation(id);
     } else if (strcmp(cmd, "delete-industry") == 0 && argc >= 5) {
-        if (!checkAuth(argv[3])) printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
-        else if (!parseStrictInt(argv[4], &id)) printf("{\"ok\":false,\"error\":\"Invalid industry ID.\"}\n");
+        if (!checkAuth(argv[3])) printJsonError("Unauthorized.");
+        else if (!parseStrictInt(argv[4], &id)) printJsonError("Invalid industry ID.");
         else jsonDeleteIndustry(id);
     } else if (strcmp(cmd, "audit") == 0 && argc >= 11) {
         if (!checkAuth(argv[3])) {
-            printf("{\"ok\":false,\"error\":\"Unauthorized.\"}\n");
+            printJsonError("Unauthorized.");
         } else if (!parseStrictInt(argv[4], &id)) {
-            printf("{\"ok\":false,\"error\":\"Invalid industry ID.\"}\n");
+            printJsonError("Invalid industry ID.");
         } else {
             float measured[5];
             for (i = 0; i < 5; i++) {
                 if (!parseStrictFloat(argv[6 + i], &measured[i])) {
-                    printf("{\"ok\":false,\"error\":\"Invalid measured emission value.\"}\n");
+                    printJsonError("Invalid measured emission value.");
                     return 0;
                 }
             }
             jsonAudit(id, argv[5], measured);
         }
     } else {
-        printf("{\"ok\":false,\"error\":\"Unknown command or invalid arguments.\"}\n");
+        printJsonError("Unknown command or invalid arguments.");
         return 1;
     }
     return 0;

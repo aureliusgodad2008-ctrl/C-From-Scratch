@@ -49,8 +49,17 @@ try {
     if (($healthHeaders -join "`n") -notmatch "200") { throw "Expected /health 200" }
     if (($healthHeaders -join "`n") -notmatch "X-Content-Type-Options:\s*nosniff") { throw "Missing nosniff header" }
     if (($healthHeaders -join "`n") -notmatch "X-Frame-Options:\s*SAMEORIGIN") { throw "Missing X-Frame-Options header" }
+    if (($healthHeaders -join "`n") -notmatch "Referrer-Policy:\s*no-referrer") { throw "Missing Referrer-Policy header" }
     if (($healthHeaders -join "`n") -notmatch "Cache-Control:\s*no-store") { throw "Missing Cache-Control: no-store header" }
+    if (($healthHeaders -join "`n") -notmatch "Content-Security-Policy:") { throw "Missing Content-Security-Policy header" }
 
+    $bigBodyFile = Join-Path $tempDir "oversized.txt"
+    [System.IO.File]::WriteAllText($bigBodyFile, "id=" + ("x" * 70000))
+    $tooLargeCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" -X POST --data-binary "@$bigBodyFile" http://127.0.0.1:8080/api/report
+    if ($tooLargeCode -ne "413") { throw "Expected 413 for oversized POST body, got $tooLargeCode" }
+
+    $rootHeaders = curl.exe --noproxy '*' -s -D - -o nul http://127.0.0.1:8080/
+    if (($rootHeaders -join "`n") -notmatch "Content-Security-Policy:") { throw "Missing CSP on /" }
     $rootCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" http://127.0.0.1:8080/
     if ($rootCode -ne "200") { throw "Expected / 200, got $rootCode" }
 
