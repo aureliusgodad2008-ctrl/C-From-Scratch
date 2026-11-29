@@ -69,17 +69,17 @@ try {
     $indPageCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" http://127.0.0.1:8080/industry.html
     if ($indPageCode -ne "200") { throw "Expected /industry.html 200, got $indPageCode" }
 
-    $cssHeaders = (curl.exe --noproxy '*' -s -D - -o nul "http://127.0.0.1:8080/style.css?v=20261129r2") -join "`n"
+    $cssHeaders = (curl.exe --noproxy '*' -s -D - -o nul "http://127.0.0.1:8080/style.css?v=20261129r3") -join "`n"
     if ($cssHeaders -notmatch "Cache-Control:\s*public,\s*max-age=86400") { throw "Missing max-age=86400 header on CSS" }
     if ($cssHeaders -notmatch "Expires:") { throw "Missing Expires header on CSS" }
     if ($cssHeaders -notmatch "Vary:\s*Accept-Encoding") { throw "Missing Vary: Accept-Encoding header on CSS" }
     if ($cssHeaders -notmatch 'ETag:\s*"([^"]+)"') { throw "Missing ETag header on CSS" }
     $etagRaw = $Matches[1]
     $ifNoneHdr = 'If-None-Match: \"' + $etagRaw + '\"'
-    $notModCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" -H $ifNoneHdr "http://127.0.0.1:8080/style.css?v=20261129r2"
+    $notModCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" -H $ifNoneHdr "http://127.0.0.1:8080/style.css?v=20261129r3"
     if ($notModCode -ne "304") { throw "Expected 304 Not Modified for matching ETag, got $notModCode" }
 
-    $gzipStaticHeaders = (curl.exe --noproxy '*' -s -D - -o nul -H "Accept-Encoding: gzip" "http://127.0.0.1:8080/script.js?v=20261129r2") -join "`n"
+    $gzipStaticHeaders = (curl.exe --noproxy '*' -s -D - -o nul -H "Accept-Encoding: gzip" "http://127.0.0.1:8080/script.js?v=20261129r3") -join "`n"
     if ($gzipStaticHeaders -notmatch "Content-Encoding:\s*gzip") { throw "Expected Content-Encoding: gzip on script.js" }
 
     $gzipApiHeaders = (curl.exe --noproxy '*' -s -D - -o nul -H "Accept-Encoding: gzip" -X POST http://127.0.0.1:8080/api/report) -join "`n"

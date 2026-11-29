@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Tech Stack &amp; System Architecture — India Multi-City AQI Auditor</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%232563eb'/><text x='50%' y='56%' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold' font-size='22'>AQI</text></svg>">
-    <link rel="stylesheet" href="style.css?v=20261129r2">
+    <link rel="stylesheet" href="style.css?v=20261129r3">
 </head>
 <body>
     <canvas id="fluidSmokeCanvas" class="smoke-canvas" aria-hidden="true"></canvas>
@@ -22,6 +22,7 @@
             <div class="role-controls">
                 <a href="industry.html" class="btn btn-glass btn-sm">Industry Audits</a>
                 <a href="/" class="btn btn-primary btn-sm">&larr; Back to Live Dashboard</a>
+                <button type="button" id="settingsOpenBtn" class="btn btn-glass btn-sm btn-settings" aria-label="Open customization settings" title="Customize Settings">&#9881;&#65039;</button>
             </div>
         </div>
     </header>
@@ -193,6 +194,6 @@
         }
         window.addEventListener('DOMContentLoaded', () => testC('/api/report'));
     </script>
-    <script src="script.js?v=20261129r2"></script>
+    <script src="script.js?v=20261129r3"></script>
 </body>
 </html>

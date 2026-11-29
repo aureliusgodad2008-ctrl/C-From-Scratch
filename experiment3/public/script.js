@@ -12,6 +12,53 @@
 let officialSessionToken = null;
 let officialAuthenticated = false;
 function isOfficialActive() { return Boolean(officialSessionToken || officialAuthenticated); }
+
+const SETTINGS_STORAGE_KEY = 'aqi_user_settings_v1';
+const DEFAULT_SETTINGS = {
+    theme: 'midnight',
+    defaultCity: 'ALL',
+    healthProfile: 'general',
+    alertThreshold: 150,
+    smoke: true,
+    compact: false,
+    autoRefreshMin: 0
+};
+const HEALTH_PROFILE_META = {
+    general: { label: 'General Citizen', cardId: null, safeCap: 100 },
+    asthma:  { label: 'Asthma / Cardiac Care', cardId: 'advSensitive', safeCap: 50 },
+    kids:    { label: 'Kids & Schools', cardId: 'advKids', safeCap: 100 },
+    senior:  { label: 'Senior / Elderly', cardId: 'advSensitive', safeCap: 50 },
+    athlete: { label: 'Outdoor Runner / Athlete', cardId: 'advExercise', safeCap: 100 }
+};
+
+function loadUserSettings() {
+    try {
+        const parsed = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) || '{}');
+        return { ...DEFAULT_SETTINGS, ...(parsed && typeof parsed === 'object' ? parsed : {}) };
+    } catch (_) {
+        return { ...DEFAULT_SETTINGS };
+    }
+}
+
+function saveUserSettings() {
+    try { localStorage.setItem(SETTINGS_STORAGE_KEY, JSON.stringify(userSettings)); } catch (_) {}
+}
+
+const smokeResumers = [];
+function applyUserSettings() {
+    const root = document.documentElement;
+    if (!root) return;
+    root.dataset.theme = userSettings.theme || 'midnight';
+    root.classList.toggle('smoke-off', !userSettings.smoke);
+    root.classList.toggle('density-compact', Boolean(userSettings.compact));
+    if (userSettings.smoke && userSettings.theme !== 'light') {
+        smokeResumers.forEach(fn => { try { fn(); } catch (_) {} });
+    }
+}
+
+let userSettings = loadUserSettings();
+applyUserSettings();
+
 let stationsCache = [];
 let alertsCache = [];
 let industriesCache = [];
@@ -24,6 +71,11 @@ let pollutantBarChart = null;
 let currentHistoryDays = 7;
 let currentHistoryMetric = 'aqi';
 let lastHistoryDailyData = [];
+let lastPollutantRows = [];
+let lastDetailState = null;
+let lastReportData = null;
+let autoRefreshTimerId = null;
+let hasShownThresholdAlert = false;
 
 /* Built-in coordinate lookup for all 6 seeded Indian cities & 48 localities (plus geocoding fallback) */
 const INDIA_COORDS_BY_NAME = {
@@ -423,7 +475,7 @@ function startWebGLFluid(canvas) {
     let lastTime = performance.now(), ambientTimer = 0, rafId = null;
 
     function frame(now) {
-        if (document.hidden) {
+        if (document.hidden || !userSettings.smoke || userSettings.theme === 'light') {
             rafId = null;
             return;
         }
@@ -499,13 +551,17 @@ function startWebGLFluid(canvas) {
 
         rafId = requestAnimationFrame(frame);
     }
-    document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && rafId === null) {
+    const resumeWebGL = () => {
+        if (!document.hidden && userSettings.smoke && userSettings.theme !== 'light' && rafId === null) {
             lastTime = performance.now();
             rafId = requestAnimationFrame(frame);
         }
-    });
-    rafId = requestAnimationFrame(frame);
+    };
+    smokeResumers.push(resumeWebGL);
+    document.addEventListener('visibilitychange', resumeWebGL);
+    if (userSettings.smoke && userSettings.theme !== 'light') {
+        rafId = requestAnimationFrame(frame);
+    }
     return true;
 }
 
@@ -515,6 +571,7 @@ function start2DSmokeFallback(canvas) {
     let lastX = null, lastY = null, rafId = null;
 
     window.addEventListener('pointermove', (e) => {
+        if (!userSettings.smoke || userSettings.theme === 'light') return;
         const vx = lastX !== null ? (e.clientX - lastX) * 0.2 : 0;
         const vy = lastY !== null ? (e.clientY - lastY) * 0.2 : 0;
         lastX = e.clientX; lastY = e.clientY;
@@ -523,7 +580,7 @@ function start2DSmokeFallback(canvas) {
     }, { passive: true });
 
     function loop() {
-        if (document.hidden) {
+        if (document.hidden || !userSettings.smoke || userSettings.theme === 'light') {
             rafId = null;
             return;
         }
@@ -546,12 +603,16 @@ function start2DSmokeFallback(canvas) {
         }
         rafId = requestAnimationFrame(loop);
     }
-    document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && rafId === null) {
+    const resume2D = () => {
+        if (!document.hidden && userSettings.smoke && userSettings.theme !== 'light' && rafId === null) {
             rafId = requestAnimationFrame(loop);
         }
-    });
-    rafId = requestAnimationFrame(loop);
+    };
+    smokeResumers.push(resume2D);
+    document.addEventListener('visibilitychange', resume2D);
+    if (userSettings.smoke && userSettings.theme !== 'light') {
+        rafId = requestAnimationFrame(loop);
+    }
 }
 
 /* ---------------- HELPERS & CPCB FORMULA MIRROR FOR PAST API TRENDS ---------------- */
@@ -761,6 +822,7 @@ const INSUFFICIENT_ADVICE_BAND = {
 
 /* Tailored Actionable Health Recommendations across 8 action cards + risk meter + 8 pollutants */
 function updateHealthActionCards(aqi, culprit, cAdvisory, riskTier = 0) {
+    lastDetailState = { aqi, culprit, cAdvisory, riskTier };
     const v = parseInt(aqi);
     const band = (isNaN(v) || v < 0)
         ? INSUFFICIENT_ADVICE_BAND
@@ -802,6 +864,23 @@ function updateHealthActionCards(aqi, culprit, cAdvisory, riskTier = 0) {
     setElText('advKids', band.kids);
     setElText('advPurifier', band.purifier);
     setElText('advRecovery', band.recovery);
+
+    document.querySelectorAll('#healthActionGrid .advice-card').forEach(card => {
+        card.classList.remove('advice-priority');
+        card.querySelector('.advice-priority-pill')?.remove();
+    });
+    const profile = HEALTH_PROFILE_META[userSettings.healthProfile] || HEALTH_PROFILE_META.general;
+    if (profile.cardId) {
+        const targetEl = document.getElementById(profile.cardId);
+        const targetCard = targetEl ? targetEl.closest('.advice-card') : null;
+        if (targetCard) {
+            targetCard.classList.add('advice-priority');
+            const badge = document.createElement('span');
+            badge.className = 'advice-priority-pill';
+            badge.textContent = `Priority • ${profile.label}`;
+            targetCard.insertBefore(badge, targetCard.firstChild);
+        }
+    }
 
     setElText('advCulpritTitle',
         culprit && culprit !== 'NONE' ? `Primary Culprit: ${culprit}` : 'C Backend Health Summary');
@@ -964,10 +1043,16 @@ function toggleConsole() {
 }
 
 /* ---------------- CHARTS (Chart.js) ---------------- */
-const CHART_DARK_THEME = {
-    gridColor: 'rgba(148,163,184,0.12)',
-    mutedTick: '#94a3b8'
-};
+function getChartThemeColors() {
+    const isLight = userSettings.theme === 'light';
+    return {
+        gridColor: isLight ? 'rgba(15, 23, 42, 0.1)' : 'rgba(148, 163, 184, 0.12)',
+        subtleGrid: isLight ? 'rgba(15, 23, 42, 0.06)' : 'rgba(148, 163, 184, 0.08)',
+        mutedTick: isLight ? '#475569' : '#94a3b8',
+        labelTick: isLight ? '#1e293b' : '#cbd5e1',
+        strongLabel: isLight ? '#0f172a' : '#e2e8f0'
+    };
+}
 
 function createDarkChart(existingChart, canvasId, config) {
     if (typeof Chart === 'undefined') return existingChart;
@@ -979,6 +1064,7 @@ function createDarkChart(existingChart, canvasId, config) {
 
 function renderCityBarChart() {
     const isPhone = window.innerWidth < 640;
+    const themeColors = getChartThemeColors();
     const showCitiesOverview = currentCityFilter === 'ALL' && citySummariesCache.length > 1;
     const labels = showCitiesOverview
         ? citySummariesCache.map(c => c.city)
@@ -1020,7 +1106,7 @@ function renderCityBarChart() {
             scales: {
                 x: {
                     ticks: {
-                        color: '#cbd5e1',
+                        color: themeColors.labelTick,
                         font: { size: isPhone ? 10 : 11 },
                         maxRotation: isPhone ? 45 : 25,
                         autoSkip: isPhone
@@ -1029,8 +1115,8 @@ function renderCityBarChart() {
                 },
                 y: {
                     beginAtZero: true,
-                    ticks: { color: CHART_DARK_THEME.mutedTick, font: { size: isPhone ? 10 : 11 } },
-                    grid: { color: CHART_DARK_THEME.gridColor }
+                    ticks: { color: themeColors.mutedTick, font: { size: isPhone ? 10 : 11 } },
+                    grid: { color: themeColors.gridColor }
                 }
             }
         }
@@ -1038,6 +1124,8 @@ function renderCityBarChart() {
 }
 
 function renderPollutantBarChart(rows) {
+    lastPollutantRows = rows;
+    const themeColors = getChartThemeColors();
     pollutantBarChart = createDarkChart(pollutantBarChart, 'pollutantBarChart', {
         type: 'bar',
         data: {
@@ -1065,10 +1153,10 @@ function renderPollutantBarChart(rows) {
                 x: {
                     beginAtZero: true,
                     suggestedMax: 120,
-                    ticks: { color: CHART_DARK_THEME.mutedTick, callback: v => v + '%' },
-                    grid: { color: CHART_DARK_THEME.gridColor }
+                    ticks: { color: themeColors.mutedTick, callback: v => v + '%' },
+                    grid: { color: themeColors.gridColor }
                 },
-                y: { ticks: { color: '#e2e8f0', font: { weight: '600' } }, grid: { display: false } }
+                y: { ticks: { color: themeColors.strongLabel, font: { weight: '600' } }, grid: { display: false } }
             }
         }
     });
@@ -1076,6 +1164,7 @@ function renderPollutantBarChart(rows) {
 
 function renderHistoryLineChart() {
     if (lastHistoryDailyData.length === 0) return;
+    const themeColors = getChartThemeColors();
     const keyMap = {
         aqi: { field: 'aqi', label: 'Daily Avg Indian AQI (CPCB)', color: '#38bdf8' },
         pm25: { field: 'pm25', label: 'Daily Avg PM2.5 (µg/m³)', color: '#c084fc' },
@@ -1103,14 +1192,20 @@ function renderHistoryLineChart() {
             responsive: true,
             maintainAspectRatio: false,
             plugins: {
-                legend: { labels: { color: '#e2e8f0' } }
+                legend: { labels: { color: themeColors.strongLabel } }
             },
             scales: {
-                x: { ticks: { color: CHART_DARK_THEME.mutedTick, maxTicksLimit: 10 }, grid: { color: 'rgba(148,163,184,0.08)' } },
-                y: { beginAtZero: true, ticks: { color: CHART_DARK_THEME.mutedTick }, grid: { color: CHART_DARK_THEME.gridColor } }
+                x: { ticks: { color: themeColors.mutedTick, maxTicksLimit: 10 }, grid: { color: themeColors.subtleGrid } },
+                y: { beginAtZero: true, ticks: { color: themeColors.mutedTick }, grid: { color: themeColors.gridColor } }
             }
         }
     });
+}
+
+function refreshActiveCharts() {
+    if (stationsCache.length > 0 || citySummariesCache.length > 0) renderCityBarChart();
+    if (lastPollutantRows.length > 0) renderPollutantBarChart(lastPollutantRows);
+    if (lastHistoryDailyData.length > 0) renderHistoryLineChart();
 }
 
 /* ---------------- API LOADING SCREEN HELPERS ---------------- */
@@ -1457,9 +1552,14 @@ function renderCityPills() {
 }
 
 function renderAQITable() {
-    const query = (document.getElementById('stationSearch').value || '').toLowerCase();
-    const catFilter = document.getElementById('categoryFilter').value;
+    const searchEl = document.getElementById('stationSearch');
+    const catEl = document.getElementById('categoryFilter');
     const tbody = document.getElementById('aqiTableBody');
+    if (!tbody) return;
+
+    const query = (searchEl ? searchEl.value : '').toLowerCase();
+    const catFilter = catEl ? catEl.value : 'ALL';
+    const threshold = Number(userSettings.alertThreshold || 150);
     tbody.innerHTML = '';
 
     const filtered = stationsCache.filter(s => {
@@ -1476,6 +1576,11 @@ function renderAQITable() {
     filtered.forEach(s => {
         const tr = document.createElement('tr');
         const idSafe = escapeHtml(s.id);
+        const aqiNum = parseInt(s.aqi);
+        const overUserLimit = !isNaN(aqiNum) && aqiNum > threshold;
+        if (overUserLimit) tr.className = 'row-alert-over';
+
+        const limitTag = overUserLimit ? `<span class="threshold-flag">&gt;${threshold}</span>` : '';
         const delBtn = isOfficialActive()
             ? `<button type="button" class="btn btn-danger btn-small" data-action="delete" data-id="${idSafe}">Delete</button>`
             : '';
@@ -1485,7 +1590,7 @@ function renderAQITable() {
             <td data-label="City">${escapeHtml(s.city)}</td>
             <td data-label="PM10" class="${parseFloat(s.pm10) > 100 ? 'diff-over' : ''}">${escapeHtml(s.pm10)}</td>
             <td data-label="PM2.5" class="${parseFloat(s.pm25) > 60 ? 'diff-over' : ''}">${escapeHtml(s.pm25)}</td>
-            <td data-label="AQI"><strong>${escapeHtml(s.aqi)}</strong></td>
+            <td data-label="AQI"><strong>${escapeHtml(s.aqi)}</strong>${limitTag}</td>
             <td data-label="Status"><span class="badge ${categoryClass(s.status)}">${escapeHtml(s.status)}</span></td>
             <td data-label="Actions" class="action-cell">
                 <button type="button" class="btn btn-glass btn-small" data-action="inspect" data-id="${idSafe}">Inspect</button>
@@ -1497,6 +1602,31 @@ function renderAQITable() {
     });
 }
 
+function applyReportPreferences(data) {
+    if (!data) return;
+    const threshold = Number(userSettings.alertThreshold || 150);
+    const profile = HEALTH_PROFILE_META[userSettings.healthProfile] || HEALTH_PROFILE_META.general;
+    const userOverCount = stationsCache.filter(s => {
+        const v = parseInt(s.aqi);
+        return !isNaN(v) && v > threshold;
+    }).length;
+
+    const aboveEl = document.getElementById('kpiAboveSafe');
+    if (aboveEl && data.cleanest && data.worst) {
+        aboveEl.textContent = `${data.aboveSafe} above CPCB (100) • ${userOverCount} above your limit (${threshold})`;
+    }
+
+    const adviceEl = document.getElementById('heroHealthAdvice');
+    if (adviceEl && data.advisory) {
+        const avg = data.cityAverage != null ? Number(data.cityAverage) : null;
+        if (avg !== null && userSettings.healthProfile !== 'general' && avg > profile.safeCap) {
+            adviceEl.textContent = `[${profile.label}] Exceeds your AQI ${profile.safeCap} comfort limit — ${data.advisory}`;
+        } else {
+            adviceEl.textContent = data.advisory;
+        }
+    }
+}
+
 async function loadReport() {
     const params = currentCityFilter && currentCityFilter !== 'ALL' ? { city: currentCityFilter } : {};
     let data;
@@ -1506,6 +1636,7 @@ async function loadReport() {
         if (err && err.name === 'AbortError') return false;
         throw err;
     }
+    lastReportData = data;
     const stations = data.stations || [];
     availableCitiesCache = data.cities || [];
     citySummariesCache = data.citySummaries || [];
@@ -1565,11 +1696,14 @@ async function loadReport() {
     if (data.cleanest && data.worst) {
         document.getElementById('heroCleanest').textContent = `${data.cleanest.name} (${data.cleanest.aqi})`;
         document.getElementById('heroWorst').textContent = `${data.worst.name} (${data.worst.aqi})`;
-        document.getElementById('kpiAboveSafe').textContent = `${data.aboveSafe} station(s) currently above safe AQI (>100)`;
     }
 
-    if (data.advisory) {
-        document.getElementById('heroHealthAdvice').textContent = data.advisory;
+    applyReportPreferences(data);
+
+    const threshold = Number(userSettings.alertThreshold || 150);
+    if (!hasShownThresholdAlert && data.cityAverage != null && Math.round(Number(data.cityAverage)) > threshold) {
+        hasShownThresholdAlert = true;
+        showToast(`Alert: ${scopeLabel} Avg AQI (${Math.round(Number(data.cityAverage))}) exceeds your ${threshold} threshold.`, true);
     }
 
     document.getElementById('kpiStationCount').textContent = stationsCache.length;
@@ -2128,9 +2262,249 @@ async function restoreOfficialSession() {
     } catch (_) {}
 }
 
+/* ---------------- SHARED SETTINGS DRAWER & PERSONALIZATION ---------------- */
+function scheduleAutoRefresh() {
+    if (autoRefreshTimerId !== null) {
+        clearInterval(autoRefreshTimerId);
+        autoRefreshTimerId = null;
+    }
+    const mins = Number(userSettings.autoRefreshMin || 0);
+    if (mins <= 0) return;
+
+    autoRefreshTimerId = setInterval(async () => {
+        try {
+            if (document.getElementById('aqiTableBody')) {
+                await loadReport();
+                await loadDetail();
+            } else if (document.getElementById('alertsTableBody')) {
+                await loadAlerts();
+            }
+        } catch (_) {}
+    }, mins * 60 * 1000);
+}
+
+function populateSettingsCityOptions() {
+    const sel = document.getElementById('setDefaultCity');
+    if (!sel) return;
+    const baseCities = availableCitiesCache.length > 0
+        ? availableCitiesCache
+        : ['Mumbai', 'Delhi', 'Bengaluru', 'Pune', 'Chennai', 'Hyderabad'];
+    const prev = userSettings.defaultCity || 'ALL';
+    sel.innerHTML = '<option value="ALL">All Cities (Default)</option>';
+    baseCities.forEach(city => {
+        const opt = document.createElement('option');
+        opt.value = city;
+        opt.textContent = city;
+        sel.appendChild(opt);
+    });
+    sel.value = baseCities.includes(prev) ? prev : 'ALL';
+}
+
+function syncSettingsDrawerInputs() {
+    document.querySelectorAll('#settingsThemeChips .theme-chip').forEach(btn => {
+        btn.classList.toggle('active', btn.dataset.theme === userSettings.theme);
+    });
+    populateSettingsCityOptions();
+    const profEl = document.getElementById('setHealthProfile');
+    if (profEl) profEl.value = userSettings.healthProfile || 'general';
+    const threshEl = document.getElementById('setAlertThreshold');
+    if (threshEl) threshEl.value = String(userSettings.alertThreshold || 150);
+    const smokeEl = document.getElementById('setSmokeToggle');
+    if (smokeEl) smokeEl.checked = Boolean(userSettings.smoke);
+    const compactEl = document.getElementById('setCompactToggle');
+    if (compactEl) compactEl.checked = Boolean(userSettings.compact);
+    const refreshEl = document.getElementById('setAutoRefresh');
+    if (refreshEl) refreshEl.value = String(userSettings.autoRefreshMin || 0);
+}
+
+function ensureSettingsDrawer() {
+    if (!document.getElementById('statusToast')) {
+        const toast = document.createElement('div');
+        toast.id = 'statusToast';
+        toast.className = 'toast hidden';
+        document.body.appendChild(toast);
+    }
+    if (document.getElementById('settingsOverlay')) return;
+
+    const overlay = document.createElement('div');
+    overlay.id = 'settingsOverlay';
+    overlay.className = 'settings-overlay hidden';
+    overlay.innerHTML = `
+        <aside class="settings-drawer" role="dialog" aria-modal="true" aria-labelledby="settingsTitle">
+            <div class="settings-head">
+                <h2 id="settingsTitle">Customize Dashboard</h2>
+                <button type="button" id="settingsCloseBtn" class="btn btn-glass btn-sm" aria-label="Close settings">&times;</button>
+            </div>
+            <div class="settings-body">
+                <div class="settings-group">
+                    <span class="settings-group-title">Visual Theme</span>
+                    <div id="settingsThemeChips" class="theme-chips">
+                        <button type="button" class="theme-chip" data-theme="midnight">Midnight Slate</button>
+                        <button type="button" class="theme-chip" data-theme="ocean">Deep Ocean</button>
+                        <button type="button" class="theme-chip" data-theme="contrast">High Contrast</button>
+                        <button type="button" class="theme-chip" data-theme="light">Daylight Light</button>
+                    </div>
+                </div>
+
+                <div class="settings-group">
+                    <label>Default Startup City
+                        <select id="setDefaultCity"></select>
+                    </label>
+                </div>
+
+                <div class="settings-group">
+                    <label>Personal Health Profile
+                        <select id="setHealthProfile">
+                            <option value="general">General Citizen (CPCB &le; 100)</option>
+                            <option value="asthma">Asthma / Cardiac Care (&le; 50)</option>
+                            <option value="kids">Kids &amp; Schools (&le; 100)</option>
+                            <option value="senior">Senior / Elderly Care (&le; 50)</option>
+                            <option value="athlete">Outdoor Runner / Athlete (&le; 100)</option>
+                        </select>
+                    </label>
+                </div>
+
+                <div class="settings-group">
+                    <label>Custom AQI Alert Threshold
+                        <select id="setAlertThreshold">
+                            <option value="100">Strict — Flag above AQI 100</option>
+                            <option value="150">Balanced — Flag above AQI 150</option>
+                            <option value="200">Moderate — Flag above AQI 200</option>
+                            <option value="300">High Alert — Flag above AQI 300</option>
+                        </select>
+                    </label>
+                </div>
+
+                <div class="settings-group">
+                    <span class="settings-group-title">Display &amp; Live Sync</span>
+                    <label class="toggle-row">
+                        <span>WebGL2 Fluid Smoke Backdrop</span>
+                        <input type="checkbox" id="setSmokeToggle">
+                    </label>
+                    <label class="toggle-row">
+                        <span>Compact Table &amp; Card Density</span>
+                        <input type="checkbox" id="setCompactToggle">
+                    </label>
+                    <label>Auto-Refresh Readings
+                        <select id="setAutoRefresh">
+                            <option value="0">Off (Manual refresh)</option>
+                            <option value="1">Every 1 minute</option>
+                            <option value="5">Every 5 minutes</option>
+                            <option value="15">Every 15 minutes</option>
+                        </select>
+                    </label>
+                </div>
+            </div>
+            <div class="settings-foot">
+                <button type="button" id="settingsResetBtn" class="btn btn-glass btn-sm">Reset Defaults</button>
+                <button type="button" id="settingsDoneBtn" class="btn btn-primary btn-sm">Done</button>
+            </div>
+        </aside>
+    `;
+    document.body.appendChild(overlay);
+}
+
+function initSettingsDrawer() {
+    const openBtn = document.getElementById('settingsOpenBtn');
+    if (!openBtn) return;
+    ensureSettingsDrawer();
+    syncSettingsDrawerInputs();
+    scheduleAutoRefresh();
+
+    const overlay = document.getElementById('settingsOverlay');
+    const closeDrawer = () => {
+        overlay.classList.add('hidden');
+        openBtn.setAttribute('aria-expanded', 'false');
+    };
+
+    openBtn.addEventListener('click', () => {
+        syncSettingsDrawerInputs();
+        overlay.classList.remove('hidden');
+        openBtn.setAttribute('aria-expanded', 'true');
+    });
+    document.getElementById('settingsCloseBtn').addEventListener('click', closeDrawer);
+    document.getElementById('settingsDoneBtn').addEventListener('click', closeDrawer);
+    overlay.addEventListener('click', (e) => {
+        if (e.target === overlay) closeDrawer();
+    });
+    document.addEventListener('keydown', (e) => {
+        if (e.key === 'Escape' && !overlay.classList.contains('hidden')) closeDrawer();
+    });
+
+    document.getElementById('settingsThemeChips').addEventListener('click', (e) => {
+        const chip = e.target.closest('.theme-chip[data-theme]');
+        if (!chip) return;
+        userSettings.theme = chip.dataset.theme;
+        saveUserSettings();
+        applyUserSettings();
+        syncSettingsDrawerInputs();
+        refreshActiveCharts();
+    });
+
+    document.getElementById('setDefaultCity').addEventListener('change', (e) => {
+        userSettings.defaultCity = e.target.value || 'ALL';
+        saveUserSettings();
+        if (document.getElementById('aqiTableBody')) {
+            selectCity(userSettings.defaultCity);
+        }
+    });
+
+    document.getElementById('setHealthProfile').addEventListener('change', (e) => {
+        userSettings.healthProfile = e.target.value || 'general';
+        saveUserSettings();
+        applyReportPreferences(lastReportData);
+        if (lastDetailState) {
+            updateHealthActionCards(lastDetailState.aqi, lastDetailState.culprit, lastDetailState.cAdvisory, lastDetailState.riskTier);
+        }
+    });
+
+    document.getElementById('setAlertThreshold').addEventListener('change', (e) => {
+        userSettings.alertThreshold = parseInt(e.target.value) || 150;
+        hasShownThresholdAlert = false;
+        saveUserSettings();
+        applyReportPreferences(lastReportData);
+        renderAQITable();
+    });
+
+    document.getElementById('setSmokeToggle').addEventListener('change', (e) => {
+        userSettings.smoke = Boolean(e.target.checked);
+        saveUserSettings();
+        applyUserSettings();
+    });
+
+    document.getElementById('setCompactToggle').addEventListener('change', (e) => {
+        userSettings.compact = Boolean(e.target.checked);
+        saveUserSettings();
+        applyUserSettings();
+    });
+
+    document.getElementById('setAutoRefresh').addEventListener('change', (e) => {
+        userSettings.autoRefreshMin = parseInt(e.target.value) || 0;
+        saveUserSettings();
+        scheduleAutoRefresh();
+    });
+
+    document.getElementById('settingsResetBtn').addEventListener('click', () => {
+        userSettings = { ...DEFAULT_SETTINGS };
+        hasShownThresholdAlert = false;
+        saveUserSettings();
+        applyUserSettings();
+        syncSettingsDrawerInputs();
+        scheduleAutoRefresh();
+        refreshActiveCharts();
+        if (document.getElementById('aqiTableBody')) selectCity('ALL');
+        if (lastDetailState) {
+            updateHealthActionCards(lastDetailState.aqi, lastDetailState.culprit, lastDetailState.cAdvisory, lastDetailState.riskTier);
+        }
+        showToast('Preferences reset to defaults.');
+    });
+}
+
 window.addEventListener('DOMContentLoaded', async () => {
+    applyUserSettings();
     initFluidSmoke();
     initMobileNav();
+    initSettingsDrawer();
 
     const isDashboardPage = Boolean(document.getElementById('aqiTableBody'));
     const isIndustryPage = Boolean(document.getElementById('alertsTableBody'));
@@ -2149,6 +2523,7 @@ window.addEventListener('DOMContentLoaded', async () => {
     await restoreOfficialSession();
 
     if (isDashboardPage) {
+        currentCityFilter = userSettings.defaultCity || 'ALL';
         await loadReport();
         if (stationsCache.length > 0) {
             const firstId = stationsCache[0].id;
