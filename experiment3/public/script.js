@@ -679,7 +679,8 @@ function aqiColorHex(aqi) {
     if (v <= 200) return '#eab308';
     if (v <= 300) return '#f97316';
     if (v <= 400) return '#ef4444';
-    return '#b91c1c';
+    if (v <= 500) return '#b91c1c';
+    return '#7f1d1d';
 }
 
 function categoryClass(cat) {
@@ -693,28 +694,29 @@ function categoryClass(cat) {
     return 'cat-na';
 }
 
-function calcSubIdx(val, lows, highs) {
-    if (val == null || isNaN(val) || val < 0) return -1;
-    const aqiL = [0, 51, 101, 201, 301, 401];
-    const aqiH = [50, 100, 200, 300, 400, 500];
-    for (let i = 0; i < 6; i++) {
-        if (val <= highs[i]) {
-            const clamped = Math.max(val, lows[i]);
-            return Math.round(((aqiH[i] - aqiL[i]) / (highs[i] - lows[i])) * (clamped - lows[i]) + aqiL[i]);
+function calcSubIdx(val, bps) {
+    if (val == null || isNaN(val) || !isFinite(val) || val < 0) return -1;
+    const aqiBp = [0, 50, 100, 200, 300, 400, 500, 600];
+    for (let i = 0; i < 7; i++) {
+        if (val <= bps[i + 1]) {
+            return Math.round(((aqiBp[i + 1] - aqiBp[i]) / (bps[i + 1] - bps[i])) * (val - bps[i]) + aqiBp[i]);
         }
     }
-    return 500;
+    const slope = (aqiBp[7] - aqiBp[6]) / (bps[7] - bps[6]);
+    return Math.min(999, Math.round(aqiBp[7] + slope * (val - bps[7])));
 }
 
 function calcCPCBFromDaily(pm10, pm25, no2, o3, coMg, so2) {
     const subs = [
-        calcSubIdx(pm10, [0, 51, 101, 251, 351, 431], [50, 100, 250, 350, 430, 550]),
-        calcSubIdx(pm25, [0, 31, 61, 91, 121, 251], [30, 60, 90, 120, 250, 380]),
-        calcSubIdx(no2,  [0, 41, 81, 181, 281, 401], [40, 80, 180, 280, 400, 520]),
-        calcSubIdx(o3,   [0, 51, 101, 169, 209, 749], [50, 100, 168, 208, 748, 900]),
-        calcSubIdx(coMg, [0, 1.1, 2.1, 10.1, 17.1, 34.1], [1.0, 2.0, 10.0, 17.0, 34.0, 50.0]),
-        calcSubIdx(so2,  [0, 41, 81, 381, 801, 1601], [40, 80, 380, 800, 1600, 2100])
+        calcSubIdx(pm10, [0, 50,  100, 250, 350, 430,  510,  590]),
+        calcSubIdx(pm25, [0, 30,  60,  90,  120, 250,  380,  510]),
+        calcSubIdx(no2,  [0, 40,  80,  180, 280, 400,  520,  640]),
+        calcSubIdx(o3,   [0, 50,  100, 168, 208, 748,  1288, 1828]),
+        calcSubIdx(coMg, [0, 1.0, 2.0, 10,  17,  34,   51,   68]),
+        calcSubIdx(so2,  [0, 40,  80,  380, 800, 1600, 2400, 3200])
     ];
+    const validCount = subs.filter(v => v >= 0).length;
+    if (validCount < 3 || (subs[0] < 0 && subs[1] < 0)) return -1;
     return Math.max(...subs);
 }
 
@@ -1688,7 +1690,7 @@ async function loadReport() {
 
         const ring = document.getElementById('heroRingProgress');
         const circumference = 414.7;
-        const ratio = Math.min(1, Math.max(0.05, avg / 500));
+        const ratio = Math.min(1, Math.max(0.05, avg / 600));
         ring.style.strokeDashoffset = (circumference * (1 - ratio)).toFixed(1);
         ring.style.stroke = aqiColorHex(avg);
     }

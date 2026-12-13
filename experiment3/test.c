@@ -180,34 +180,20 @@ char indPollutants[5][10] = {
     "PM10", "PM2.5", "SO2", "NO2", "CO"
 };
 
-/* 2D Lookup Table: Lower concentration boundary for each pollutant [8] across the 6 AQI bands [6]
-   Band 0=Good(0-50), 1=Satisfactory(51-100), 2=Moderate(101-200), 3=Poor(201-300), 4=Very Poor(301-400), 5=Severe(401-500) */
-float concentrationLow[8][6] = {
-    {0.0, 51.0, 101.0, 251.0, 351.0, 431.0},   /* PM10 */
-    {0.0, 31.0, 61.0,  91.0,  121.0, 251.0},   /* PM2.5 */
-    {0.0, 41.0, 81.0,  181.0, 281.0, 401.0},   /* NO2 */
-    {0.0, 51.0, 101.0, 169.0, 209.0, 749.0},   /* O3 */
-    {0.0, 1.1,  2.1,   10.1,  17.1,  34.1},    /* CO */
-    {0.0, 41.0, 81.0,  381.0, 801.0, 1601.0},  /* SO2 */
-    {0.0, 201.0, 401.0, 801.0, 1201.0, 1801.0},/* NH3 */
-    {0.0, 0.6,  1.1,   2.1,   3.1,   3.6}      /* Pb */
-};
+/* Continuous CPCB Breakpoints from AQI 0 up to 600 (+ linear extrapolation > 600)
+   Intervals: [0-50], [50-100], [100-200], [200-300], [300-400], [400-500], [500-600] */
+float aqiBreakpoints[8] = {0.0f, 50.0f, 100.0f, 200.0f, 300.0f, 400.0f, 500.0f, 600.0f};
 
-/* 2D Lookup Table: Upper concentration boundary for each pollutant [8] across the 6 AQI bands [6] */
-float concentrationHigh[8][6] = {
-    {50.0,  100.0, 250.0, 350.0,  430.0,  550.0},  /* PM10 */
-    {30.0,  60.0,  90.0,  120.0,  250.0,  380.0},  /* PM2.5 */
-    {40.0,  80.0,  180.0, 280.0,  400.0,  520.0},  /* NO2 */
-    {50.0,  100.0, 168.0, 208.0,  748.0,  900.0},  /* O3 */
-    {1.0,   2.0,   10.0,  17.0,   34.0,   50.0},   /* CO */
-    {40.0,  80.0,  380.0, 800.0,  1600.0, 2100.0}, /* SO2 */
-    {200.0, 400.0, 800.0, 1200.0, 1800.0, 2400.0}, /* NH3 */
-    {0.5,   1.0,   2.0,   3.0,    3.5,    5.0}     /* Pb */
+float concentrationBreakpoints[8][8] = {
+    {0.0f,  50.0f,  100.0f, 250.0f, 350.0f, 430.0f,  510.0f,  590.0f},  /* PM10  */
+    {0.0f,  30.0f,  60.0f,  90.0f,  120.0f, 250.0f,  380.0f,  510.0f},  /* PM2.5 */
+    {0.0f,  40.0f,  80.0f,  180.0f, 280.0f, 400.0f,  520.0f,  640.0f},  /* NO2   */
+    {0.0f,  50.0f,  100.0f, 168.0f, 208.0f, 748.0f,  1288.0f, 1828.0f}, /* O3    */
+    {0.0f,  1.0f,   2.0f,   10.0f,  17.0f,  34.0f,   51.0f,   68.0f},   /* CO    */
+    {0.0f,  40.0f,  80.0f,  380.0f, 800.0f, 1600.0f, 2400.0f, 3200.0f}, /* SO2   */
+    {0.0f,  200.0f, 400.0f, 800.0f, 1200.0f,1800.0f, 2400.0f, 3000.0f}, /* NH3   */
+    {0.0f,  0.5f,   1.0f,   2.0f,   3.0f,   3.5f,    4.0f,    4.5f}     /* Pb    */
 };
-
-/* Corresponding AQI output ranges [I_lo, I_hi] for each of the 6 CPCB bands */
-int aqiLow[6]  = {0,  51,  101, 201, 301, 401};
-int aqiHigh[6] = {50, 100, 200, 300, 400, 500};
 
 /* ---------------- CUSTOM STRUCTURES (MODULE 4) ---------------- */
 /* Each struct represents one fixed-size record stored directly in a binary .DAT file */
@@ -496,32 +482,37 @@ void loadSampleData() {
 /*
    subIndexForPollutant(p, val):
    Converts raw pollutant concentration 'val' for pollutant index 'p' (0..7)
-   into an Indian CPCB Sub-Index (0..500) using linear interpolation:
+   into a continuous Indian CPCB Sub-Index up to 600 (plus linear extrapolation > 600):
      SubIndex = ((I_hi - I_lo) / (B_hi - B_lo)) * (val - B_lo) + I_lo
-   Returns -1 if the sensor value is negative (offline/missing).
+   Returns -1 if the sensor value is negative (offline/missing) or non-finite.
 */
 int subIndexForPollutant(int p, float val) {
     int i;
     float result;
 
-    if (val < 0.0)
-        return -1; /* -1 means sensor offline */
+    if (p < 0 || p >= 8 || val < 0.0f || isnan(val) || isinf(val))
+        return -1; /* -1 means sensor offline or invalid */
 
-    /* Continuous 6-band linear interpolation up to AQI 500 */
-    for (i = 0; i < 6; i++) {
-        if (val <= concentrationHigh[p][i]) {
-            /* Clamp values sitting in the decimal gap between bands (e.g., 50.4 between 50 and 51) */
-            if (val < concentrationLow[p][i])
-                val = concentrationLow[p][i];
-            result = ((float)(aqiHigh[i] - aqiLow[i]) /
-                     (concentrationHigh[p][i] - concentrationLow[p][i])) *
-                     (val - concentrationLow[p][i]) + aqiLow[i];
-            return (int)(result + 0.5); /* +0.5 rounds to nearest integer */
+    /* Continuous 7-interval linear interpolation from AQI 0 to 600 */
+    for (i = 0; i < 7; i++) {
+        if (val <= concentrationBreakpoints[p][i + 1]) {
+            float bLo = concentrationBreakpoints[p][i];
+            float bHi = concentrationBreakpoints[p][i + 1];
+            float iLo = aqiBreakpoints[i];
+            float iHi = aqiBreakpoints[i + 1];
+            result = ((iHi - iLo) / (bHi - bLo)) * (val - bLo) + iLo;
+            return (int)(result + 0.5f); /* +0.5 rounds to nearest integer */
         }
     }
 
-    /* Concentrations above the highest Severe threshold cap at 500 */
-    return 500;
+    /* Extrapolate linearly above AQI 600 using the top band slope (capped at 999) */
+    {
+        float bLo = concentrationBreakpoints[p][6];
+        float bHi = concentrationBreakpoints[p][7];
+        float slope = (aqiBreakpoints[7] - aqiBreakpoints[6]) / (bHi - bLo);
+        int ext = (int)(aqiBreakpoints[7] + slope * (val - bHi) + 0.5f);
+        return ext > 999 ? 999 : ext;
+    }
 }
 
 /*
@@ -2216,12 +2207,13 @@ static int runSelfTests() {
     float tmpFloat = 0.0f;
     char smallBuf[6];
 
-    /* 1. Sub-index breakpoint tests across CPCB bands */
+    /* 1. Continuous sub-index breakpoint tests across 0..600+ */
     if (subIndexForPollutant(0, 50.0f) == 50) passed++; else failed++;
     if (subIndexForPollutant(1, 60.0f) == 100) passed++; else failed++;
     if (subIndexForPollutant(1, 250.0f) == 400) passed++; else failed++;
-    if (subIndexForPollutant(0, 999.0f) == 500) passed++; else failed++;
-    if (subIndexForPollutant(0, -1.0f) == -1) passed++; else failed++;
+    if (subIndexForPollutant(0, 590.0f) == 600 && subIndexForPollutant(1, 510.0f) == 600) passed++; else failed++;
+    if (subIndexForPollutant(0, 670.0f) == 700 && subIndexForPollutant(0, -1.0f) == -1) passed++; else failed++;
+    if (subIndexForPollutant(7, 0.75f) == 75 && subIndexForPollutant(4, 1.5f) == 75) passed++; else failed++;
 
     /* 2. CPCB validity rule tests (<16h, <3 pollutants, no PM, valid) */
     memset(&r, 0, sizeof(r));
@@ -2237,8 +2229,8 @@ static int runSelfTests() {
     if (r.aqi == -1) passed++; else failed++;
 
     r.pollutants[0] = 54.0f; r.pollutants[1] = 33.0f; r.pollutants[2] = 22.0f;
-    calculateAQI(&r); /* Valid: 3 pollutants, PM present, 24 hours -> AQI 54 (PM10) */
-    if (r.aqi == 54 && strcmp(r.responsible, "PM10") == 0) passed++; else failed++;
+    calculateAQI(&r); /* Valid: 3 pollutants, PM present, 24 hours -> AQI 55 (PM2.5) */
+    if (r.aqi == 55 && strcmp(r.responsible, "PM2.5") == 0) passed++; else failed++;
 
     /* 3. Strict numeric parser & struct layout alignment tests */
     if (!parseStrictInt("abc", &tmpInt) && !parseStrictInt("12x", &tmpInt) &&

@@ -38,6 +38,9 @@ try {
     $batch = .\aqi_system.exe --json sync-batch "TEST PASS 2026" "28-11-2026" 24 101 50 30 20 35 0.6 10 15 0.2 102 60 35 22 38 0.7 12 18 0.2 | ConvertFrom-Json
     if (-not $batch.ok -or $batch.updated -ne 2) { throw "Batch sync failed in C" }
 
+    $ext600 = .\aqi_system.exe --json edit-aqi "TEST PASS 2026" 102 "28-11-2026" 24 590 510 50 50 1.0 40 200 0.5 | ConvertFrom-Json
+    if (-not $ext600.ok -or $ext600.aqi -ne 600) { throw "Expected AQI 600 calculation at severe ceiling, got $($ext600.aqi)" }
+
     $stdinRecovery = "abc`n3`n" | .\aqi_system.exe
     if (($stdinRecovery -join "`n") -notmatch "Invalid integer") { throw "Safe scanf terminal recovery failed" }
 
@@ -69,17 +72,17 @@ try {
     $indPageCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" http://127.0.0.1:8080/industry.html
     if ($indPageCode -ne "200") { throw "Expected /industry.html 200, got $indPageCode" }
 
-    $cssHeaders = (curl.exe --noproxy '*' -s -D - -o nul "http://127.0.0.1:8080/style.css?v=20261129r3") -join "`n"
+    $cssHeaders = (curl.exe --noproxy '*' -s -D - -o nul "http://127.0.0.1:8080/style.css?v=20261213r1") -join "`n"
     if ($cssHeaders -notmatch "Cache-Control:\s*public,\s*max-age=86400") { throw "Missing max-age=86400 header on CSS" }
     if ($cssHeaders -notmatch "Expires:") { throw "Missing Expires header on CSS" }
     if ($cssHeaders -notmatch "Vary:\s*Accept-Encoding") { throw "Missing Vary: Accept-Encoding header on CSS" }
     if ($cssHeaders -notmatch 'ETag:\s*"([^"]+)"') { throw "Missing ETag header on CSS" }
     $etagRaw = $Matches[1]
     $ifNoneHdr = 'If-None-Match: \"' + $etagRaw + '\"'
-    $notModCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" -H $ifNoneHdr "http://127.0.0.1:8080/style.css?v=20261129r3"
+    $notModCode = curl.exe --noproxy '*' -s -o nul -w "%{http_code}" -H $ifNoneHdr "http://127.0.0.1:8080/style.css?v=20261213r1"
     if ($notModCode -ne "304") { throw "Expected 304 Not Modified for matching ETag, got $notModCode" }
 
-    $gzipStaticHeaders = (curl.exe --noproxy '*' -s -D - -o nul -H "Accept-Encoding: gzip" "http://127.0.0.1:8080/script.js?v=20261129r3") -join "`n"
+    $gzipStaticHeaders = (curl.exe --noproxy '*' -s -D - -o nul -H "Accept-Encoding: gzip" "http://127.0.0.1:8080/script.js?v=20261213r1") -join "`n"
     if ($gzipStaticHeaders -notmatch "Content-Encoding:\s*gzip") { throw "Expected Content-Encoding: gzip on script.js" }
 
     $gzipApiHeaders = (curl.exe --noproxy '*' -s -D - -o nul -H "Accept-Encoding: gzip" -X POST http://127.0.0.1:8080/api/report) -join "`n"
