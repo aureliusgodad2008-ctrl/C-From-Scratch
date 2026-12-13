@@ -16,10 +16,12 @@ function isOfficialActive() { return Boolean(officialSessionToken || officialAut
 const SETTINGS_STORAGE_KEY = 'aqi_user_settings_v1';
 const DEFAULT_SETTINGS = {
     theme: 'midnight',
+    bgStyle: 'auto',
     defaultCity: 'ALL',
     healthProfile: 'general',
     alertThreshold: 150,
     smoke: true,
+    showcase3d: true,
     compact: false,
     autoRefreshMin: 0
 };
@@ -30,6 +32,28 @@ const HEALTH_PROFILE_META = {
     senior:  { label: 'Senior / Elderly', cardId: 'advSensitive', safeCap: 50 },
     athlete: { label: 'Outdoor Runner / Athlete', cardId: 'advExercise', safeCap: 100 }
 };
+
+function isLightSurface() {
+    if (userSettings.bgStyle === 'sky') return true;
+    if (userSettings.bgStyle && userSettings.bgStyle !== 'auto') return false;
+    return userSettings.theme === 'light';
+}
+
+function getActiveBackdropColors() {
+    const key = (userSettings.bgStyle && userSettings.bgStyle !== 'auto')
+        ? userSettings.bgStyle
+        : (userSettings.theme || 'midnight');
+    const palettes = {
+        midnight: { bgHex: '#0B0F19', bg: [0.043, 0.059, 0.098], core: [0.220, 0.290, 0.380], wisp: [0.500, 0.580, 0.690], mix: 0.38, coreRgba: 'rgba(56, 74, 97, ', wispRgba: 'rgba(128, 148, 176, ' },
+        ocean:    { bgHex: '#072247', bg: [0.027, 0.133, 0.278], core: [0.055, 0.340, 0.600], wisp: [0.220, 0.741, 0.973], mix: 0.42, coreRgba: 'rgba(14, 87, 153, ', wispRgba: 'rgba(56, 189, 248, ' },
+        cobalt:   { bgHex: '#0b2d69', bg: [0.043, 0.176, 0.412], core: [0.145, 0.388, 0.922], wisp: [0.380, 0.690, 0.980], mix: 0.44, coreRgba: 'rgba(37, 99, 235, ', wispRgba: 'rgba(97, 176, 250, ' },
+        contrast: { bgHex: '#010205', bg: [0.005, 0.008, 0.020], core: [0.160, 0.240, 0.360], wisp: [0.490, 0.760, 0.960], mix: 0.36, coreRgba: 'rgba(41, 61, 92, ', wispRgba: 'rgba(125, 194, 245, ' },
+        obsidian: { bgHex: '#03050a', bg: [0.012, 0.020, 0.039], core: [0.200, 0.270, 0.360], wisp: [0.480, 0.580, 0.700], mix: 0.38, coreRgba: 'rgba(51, 69, 92, ', wispRgba: 'rgba(122, 148, 179, ' },
+        light:    { bgHex: '#e8f1fb', bg: [0.910, 0.945, 0.984], core: [0.576, 0.773, 0.984], wisp: [0.749, 0.859, 0.996], mix: 0.32, coreRgba: 'rgba(147, 197, 253, ', wispRgba: 'rgba(191, 219, 254, ' },
+        sky:      { bgHex: '#e2eefb', bg: [0.886, 0.933, 0.984], core: [0.576, 0.773, 0.984], wisp: [0.749, 0.859, 0.996], mix: 0.32, coreRgba: 'rgba(147, 197, 253, ', wispRgba: 'rgba(191, 219, 254, ' }
+    };
+    return palettes[key] || palettes.midnight;
+}
 
 function loadUserSettings() {
     try {
@@ -45,14 +69,24 @@ function saveUserSettings() {
 }
 
 const smokeResumers = [];
+const showcaseResumers = [];
 function applyUserSettings() {
     const root = document.documentElement;
     if (!root) return;
     root.dataset.theme = userSettings.theme || 'midnight';
+    root.dataset.bg = userSettings.bgStyle || 'auto';
+    root.dataset.surface = isLightSurface() ? 'light' : 'dark';
     root.classList.toggle('smoke-off', !userSettings.smoke);
     root.classList.toggle('density-compact', Boolean(userSettings.compact));
-    if (userSettings.smoke && userSettings.theme !== 'light') {
+
+    const showcaseEl = document.getElementById('cityShowcaseCard');
+    if (showcaseEl) showcaseEl.classList.toggle('hidden', userSettings.showcase3d === false);
+
+    if (userSettings.smoke) {
         smokeResumers.forEach(fn => { try { fn(); } catch (_) {} });
+    }
+    if (userSettings.showcase3d !== false) {
+        showcaseResumers.forEach(fn => { try { fn(); } catch (_) {} });
     }
 }
 
@@ -318,22 +352,22 @@ function startWebGLFluid(canvas) {
         }
     `;
 
-    /* Tone-mapped slate-grey smoke (#475569 core -> #94A3B8 wisps on #0B0F19) */
+    /* Theme-aware fluid smoke using live background/core/wisp uniforms */
     const displayFS = `
         precision highp float;
         varying vec2 vUv;
         uniform sampler2D uTexture;
+        uniform vec3 uBgColor;
+        uniform vec3 uCoreColor;
+        uniform vec3 uWispColor;
+        uniform float uSmokeMix;
         void main () {
             vec3 raw = texture2D(uTexture, vUv).rgb;
             float mag = max(raw.r, max(raw.g, raw.b));
-            float density = 1.0 - exp(-mag * 1.25);
+            float density = 1.0 - exp(-mag * 1.18);
 
-            vec3 bg   = vec3(0.043, 0.059, 0.098); /* #0B0F19 */
-            vec3 core = vec3(0.278, 0.333, 0.412); /* #475569 */
-            vec3 wisp = vec3(0.580, 0.639, 0.722); /* #94A3B8 */
-
-            vec3 smokeTint = mix(core, wisp, smoothstep(0.16, 0.85, density));
-            vec3 finalCol  = mix(bg, smokeTint, density * 0.58);
+            vec3 smokeTint = mix(uCoreColor, uWispColor, smoothstep(0.16, 0.85, density));
+            vec3 finalCol  = mix(uBgColor, smokeTint, density * uSmokeMix);
             gl_FragColor = vec4(finalCol, 1.0);
         }
     `;
@@ -475,7 +509,7 @@ function startWebGLFluid(canvas) {
     let lastTime = performance.now(), ambientTimer = 0, rafId = null;
 
     function frame(now) {
-        if (document.hidden || !userSettings.smoke || userSettings.theme === 'light') {
+        if (document.hidden || !userSettings.smoke) {
             rafId = null;
             return;
         }
@@ -545,21 +579,26 @@ function startWebGLFluid(canvas) {
         gl.uniform1f(progs.advect.uniforms.dissipation, 0.55);
         blit(dye.write); dye.swap();
 
+        const pal = getActiveBackdropColors();
         gl.useProgram(progs.display.program);
         gl.uniform1i(progs.display.uniforms.uTexture, dye.read.attach(0));
+        gl.uniform3f(progs.display.uniforms.uBgColor, pal.bg[0], pal.bg[1], pal.bg[2]);
+        gl.uniform3f(progs.display.uniforms.uCoreColor, pal.core[0], pal.core[1], pal.core[2]);
+        gl.uniform3f(progs.display.uniforms.uWispColor, pal.wisp[0], pal.wisp[1], pal.wisp[2]);
+        gl.uniform1f(progs.display.uniforms.uSmokeMix, pal.mix);
         blit(null);
 
         rafId = requestAnimationFrame(frame);
     }
     const resumeWebGL = () => {
-        if (!document.hidden && userSettings.smoke && userSettings.theme !== 'light' && rafId === null) {
+        if (!document.hidden && userSettings.smoke && rafId === null) {
             lastTime = performance.now();
             rafId = requestAnimationFrame(frame);
         }
     };
     smokeResumers.push(resumeWebGL);
     document.addEventListener('visibilitychange', resumeWebGL);
-    if (userSettings.smoke && userSettings.theme !== 'light') {
+    if (userSettings.smoke) {
         rafId = requestAnimationFrame(frame);
     }
     return true;
@@ -571,20 +610,21 @@ function start2DSmokeFallback(canvas) {
     let lastX = null, lastY = null, rafId = null;
 
     window.addEventListener('pointermove', (e) => {
-        if (!userSettings.smoke || userSettings.theme === 'light') return;
+        if (!userSettings.smoke) return;
         const vx = lastX !== null ? (e.clientX - lastX) * 0.2 : 0;
         const vy = lastY !== null ? (e.clientY - lastY) * 0.2 : 0;
         lastX = e.clientX; lastY = e.clientY;
-        puffs.push({ x: e.clientX, y: e.clientY, vx, vy, r: 52, alpha: 0.16 });
+        puffs.push({ x: e.clientX, y: e.clientY, vx, vy, r: 52, alpha: 0.14 });
         if (puffs.length > 70) puffs.shift();
     }, { passive: true });
 
     function loop() {
-        if (document.hidden || !userSettings.smoke || userSettings.theme === 'light') {
+        if (document.hidden || !userSettings.smoke) {
             rafId = null;
             return;
         }
-        ctx.fillStyle = '#0B0F19';
+        const pal = getActiveBackdropColors();
+        ctx.fillStyle = pal.bgHex;
         ctx.fillRect(0, 0, canvas.width, canvas.height);
         for (let i = puffs.length - 1; i >= 0; i--) {
             const p = puffs[i];
@@ -593,9 +633,9 @@ function start2DSmokeFallback(canvas) {
             p.r += 1.4; p.alpha *= 0.97;
             if (p.alpha < 0.005) { puffs.splice(i, 1); continue; }
             const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
-            g.addColorStop(0, `rgba(148, 163, 184, ${p.alpha})`);
-            g.addColorStop(0.55, `rgba(71, 85, 105, ${p.alpha * 0.6})`);
-            g.addColorStop(1, 'rgba(11, 15, 25, 0)');
+            g.addColorStop(0, `${pal.wispRgba}${p.alpha})`);
+            g.addColorStop(0.55, `${pal.coreRgba}${p.alpha * 0.65})`);
+            g.addColorStop(1, `${pal.coreRgba}0)`);
             ctx.fillStyle = g;
             ctx.beginPath();
             ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
@@ -604,14 +644,253 @@ function start2DSmokeFallback(canvas) {
         rafId = requestAnimationFrame(loop);
     }
     const resume2D = () => {
-        if (!document.hidden && userSettings.smoke && userSettings.theme !== 'light' && rafId === null) {
+        if (!document.hidden && userSettings.smoke && rafId === null) {
             rafId = requestAnimationFrame(loop);
         }
     };
     smokeResumers.push(resume2D);
     document.addEventListener('visibilitychange', resume2D);
-    if (userSettings.smoke && userSettings.theme !== 'light') {
+    if (userSettings.smoke) {
         rafId = requestAnimationFrame(loop);
+    }
+}
+
+/* ---------------- LIGHTWEIGHT 3D CITY & ATMOSPHERIC CINEMATIC SHOWCASE ---------------- */
+const CITY_LANDMARKS = {
+    ALL:       { flag: '🇮🇳', subtitle: 'National Grid • 6 Cities Skyline', zoom: 1.00, mode: 'india' },
+    Mumbai:    { flag: '🌊', subtitle: 'Bandra-Worli Sea Link & Arabian Coast', zoom: 1.38, mode: 'mumbai' },
+    Delhi:     { flag: '🏛️', subtitle: 'India Gate Arch & Yamuna Basin', zoom: 1.42, mode: 'delhi' },
+    Bengaluru: { flag: '🌳', subtitle: 'Vidhana Soudha & Tech Park Towers', zoom: 1.38, mode: 'bengaluru' },
+    Pune:      { flag: '⛰️', subtitle: 'Sahyadri Hills & IT Corridor', zoom: 1.38, mode: 'pune' },
+    Chennai:   { flag: '⚓', subtitle: 'Marina Coast & Harbor Skyline', zoom: 1.38, mode: 'chennai' },
+    Hyderabad: { flag: '🕌', subtitle: 'Charminar Arches & HITEC Cyber Hub', zoom: 1.40, mode: 'hyderabad' }
+};
+
+const showcaseState = {
+    city: 'ALL',
+    place: null,
+    aqi: 120,
+    category: 'Moderate',
+    zoom: 1.0,
+    targetZoom: 1.0,
+    yaw: 0,
+    rafId: null,
+    particles: Array.from({ length: 55 }, (_, i) => ({
+        x: ((i * 73) % 100) / 100,
+        y: ((i * 41) % 100) / 100,
+        speed: 0.04 + ((i * 19) % 10) * 0.008,
+        size: 1.2 + ((i * 7) % 3) * 0.8
+    }))
+};
+
+function updateCity3DShowcase(city, place, aqi, category) {
+    const nextCity = city || 'ALL';
+    const nextPlace = place || null;
+    const meta = CITY_LANDMARKS[nextCity] || CITY_LANDMARKS.ALL;
+    const prevKey = `${showcaseState.city}|${showcaseState.place || ''}`;
+    const nextKey = `${nextCity}|${nextPlace || ''}`;
+
+    showcaseState.city = nextCity;
+    showcaseState.place = nextPlace;
+    if (aqi != null && !isNaN(Number(aqi))) showcaseState.aqi = Number(aqi);
+    if (category) showcaseState.category = category;
+    showcaseState.targetZoom = nextPlace ? Math.min(1.72, meta.zoom + 0.24) : meta.zoom;
+
+    if (prevKey !== nextKey) {
+        showcaseState.zoom = Math.max(0.86, showcaseState.targetZoom - 0.34);
+    }
+
+    const titleEl = document.getElementById('showcasePlaceLabel');
+    const badgeEl = document.getElementById('showcaseAqiBadge');
+    const hintEl = document.getElementById('showcaseLandmarkHint');
+    const camEl = document.getElementById('showcaseCameraStatus');
+
+    if (titleEl) {
+        titleEl.textContent = nextPlace
+            ? `${meta.flag} ${nextCity} • ${nextPlace}`
+            : (nextCity === 'ALL' ? `${meta.flag} India Overview • 6 Cities` : `${meta.flag} ${nextCity} Cityscape`);
+    }
+    if (hintEl) hintEl.textContent = meta.subtitle;
+    if (camEl) camEl.textContent = nextPlace ? `Camera: Focused (${showcaseState.targetZoom.toFixed(2)}x)` : `Camera: ${nextCity === 'ALL' ? 'Wide Overview' : 'City Zoom'} (${showcaseState.targetZoom.toFixed(2)}x)`;
+    if (badgeEl) {
+        const val = Math.round(showcaseState.aqi);
+        badgeEl.textContent = val >= 0 ? `AQI ${val} • ${showcaseState.category}` : 'No Sensor Signal';
+        badgeEl.className = `badge ${categoryClass(showcaseState.category)}`;
+    }
+}
+
+function initCity3DShowcase() {
+    const canvas = document.getElementById('city3dCanvas');
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    function resize() {
+        const rect = canvas.parentElement.getBoundingClientRect();
+        canvas.width = Math.max(300, Math.round(rect.width));
+        canvas.height = Math.max(140, Math.round(rect.height));
+    }
+    resize();
+    window.addEventListener('resize', resize);
+
+    function project(x, y, z, w, h, yaw, zoom) {
+        const cz = Math.cos(yaw), sz = Math.sin(yaw);
+        const rx = x * cz - z * sz;
+        const rz = x * sz + z * cz + 260;
+        const scale = (300 * zoom) / Math.max(40, rz);
+        return {
+            sx: w * 0.5 + rx * scale,
+            sy: h * 0.72 - y * scale,
+            scale
+        };
+    }
+
+    function drawBox3D(w, h, yaw, zoom, cx, cz, bw, bh, bd, fillTop, fillSide) {
+        const hw = bw * 0.5, hd = bd * 0.5;
+        const corners = [
+            project(cx - hw, 0,  cz - hd, w, h, yaw, zoom),
+            project(cx + hw, 0,  cz - hd, w, h, yaw, zoom),
+            project(cx + hw, 0,  cz + hd, w, h, yaw, zoom),
+            project(cx - hw, 0,  cz + hd, w, h, yaw, zoom),
+            project(cx - hw, bh, cz - hd, w, h, yaw, zoom),
+            project(cx + hw, bh, cz - hd, w, h, yaw, zoom),
+            project(cx + hw, bh, cz + hd, w, h, yaw, zoom),
+            project(cx - hw, bh, cz + hd, w, h, yaw, zoom)
+        ];
+        ctx.fillStyle = fillSide;
+        ctx.beginPath();
+        ctx.moveTo(corners[0].sx, corners[0].sy);
+        ctx.lineTo(corners[1].sx, corners[1].sy);
+        ctx.lineTo(corners[5].sx, corners[5].sy);
+        ctx.lineTo(corners[4].sx, corners[4].sy);
+        ctx.closePath();
+        ctx.fill();
+
+        ctx.fillStyle = fillTop;
+        ctx.beginPath();
+        ctx.moveTo(corners[4].sx, corners[4].sy);
+        ctx.lineTo(corners[5].sx, corners[5].sy);
+        ctx.lineTo(corners[6].sx, corners[6].sy);
+        ctx.lineTo(corners[7].sx, corners[7].sy);
+        ctx.closePath();
+        ctx.fill();
+    }
+
+    let lastT = performance.now();
+    function render(now) {
+        if (document.hidden || userSettings.showcase3d === false) {
+            showcaseState.rafId = null;
+            return;
+        }
+        const dt = Math.min(0.05, (now - lastT) / 1000);
+        lastT = now;
+
+        showcaseState.zoom += (showcaseState.targetZoom - showcaseState.zoom) * Math.min(1, dt * 4.5);
+        showcaseState.yaw = Math.sin(now * 0.00038) * 0.24;
+
+        const w = canvas.width, h = canvas.height;
+        const aqi = Math.max(0, showcaseState.aqi || 0);
+        const hazeNorm = Math.min(1, aqi / 500);
+        const sky = ctx.createLinearGradient(0, 0, 0, h);
+        if (aqi <= 100) {
+            sky.addColorStop(0, '#09274d'); sky.addColorStop(1, '#124e82');
+        } else if (aqi <= 200) {
+            sky.addColorStop(0, '#10243d'); sky.addColorStop(1, '#634d28');
+        } else if (aqi <= 300) {
+            sky.addColorStop(0, '#1c1829'); sky.addColorStop(1, '#7c3a1d');
+        } else {
+            sky.addColorStop(0, '#1f1019'); sky.addColorStop(1, '#6e1922');
+        }
+        ctx.fillStyle = sky;
+        ctx.fillRect(0, 0, w, h);
+
+        /* Subtle 3D ground perspective grid */
+        ctx.strokeStyle = 'rgba(148, 197, 255, 0.14)';
+        ctx.lineWidth = 1;
+        for (let gx = -240; gx <= 240; gx += 48) {
+            const p1 = project(gx, 0, -140, w, h, showcaseState.yaw, showcaseState.zoom);
+            const p2 = project(gx, 0, 140, w, h, showcaseState.yaw, showcaseState.zoom);
+            ctx.beginPath(); ctx.moveTo(p1.sx, p1.sy); ctx.lineTo(p2.sx, p2.sy); ctx.stroke();
+        }
+        for (let gz = -120; gz <= 120; gz += 48) {
+            const p1 = project(-240, 0, gz, w, h, showcaseState.yaw, showcaseState.zoom);
+            const p2 = project(240, 0, gz, w, h, showcaseState.yaw, showcaseState.zoom);
+            ctx.beginPath(); ctx.moveTo(p1.sx, p1.sy); ctx.lineTo(p2.sx, p2.sy); ctx.stroke();
+        }
+
+        const mode = (CITY_LANDMARKS[showcaseState.city] || CITY_LANDMARKS.ALL).mode;
+        const sideCol = aqi > 300 ? 'rgba(42, 22, 32, 0.92)' : 'rgba(15, 34, 68, 0.92)';
+        const topCol  = aqi > 300 ? 'rgba(248, 113, 113, 0.45)' : 'rgba(56, 189, 248, 0.55)';
+
+        /* Distinct 3D silhouette landmarks per city */
+        const towers = mode === 'india'
+            ? [[-150,20,22,52], [-95,-15,24,68], [-35,10,20,44], [25,-10,22,60], [85,15,24,54], [145,-10,20,48]]
+            : mode === 'mumbai'
+                ? [[-160,10,24,86], [-115,-20,26,105], [-55,25,18,52], [45,15,22,74], [105,-15,24,94], [155,10,20,66]]
+                : mode === 'delhi'
+                    ? [[-155,15,24,48], [-95,-10,22,62], [-22,0,18,78], [22,0,18,78], [95,-10,24,56], [155,15,22,46]]
+                    : [[-150,10,26,64], [-90,-15,24,84], [-30,15,26,72], [35,-10,24,90], [95,12,26,68], [150,-5,22,58]];
+
+        towers.forEach(([bx, bz, bw, bh]) => {
+            drawBox3D(w, h, showcaseState.yaw, showcaseState.zoom, bx, bz, bw, bh, bw, topCol, sideCol);
+        });
+
+        /* Special city architectural accents (Sea Link cables / India Gate arch / Charminar minarets) */
+        ctx.strokeStyle = 'rgba(125, 211, 252, 0.72)';
+        ctx.lineWidth = 1.6;
+        if (mode === 'mumbai') {
+            const pTop = project(0, 108, 0, w, h, showcaseState.yaw, showcaseState.zoom);
+            const pBase = project(0, 0, 0, w, h, showcaseState.yaw, showcaseState.zoom);
+            ctx.beginPath(); ctx.moveTo(pBase.sx, pBase.sy); ctx.lineTo(pTop.sx, pTop.sy); ctx.stroke();
+            [-110, -70, -35, 35, 70, 110].forEach(dx => {
+                const deck = project(dx, 14, 0, w, h, showcaseState.yaw, showcaseState.zoom);
+                ctx.beginPath(); ctx.moveTo(pTop.sx, pTop.sy); ctx.lineTo(deck.sx, deck.sy); ctx.stroke();
+            });
+        } else if (mode === 'delhi') {
+            const archL = project(-22, 78, 0, w, h, showcaseState.yaw, showcaseState.zoom);
+            const archR = project(22, 78, 0, w, h, showcaseState.yaw, showcaseState.zoom);
+            ctx.beginPath(); ctx.moveTo(archL.sx, archL.sy); ctx.lineTo(archR.sx, archR.sy); ctx.stroke();
+        } else if (mode === 'hyderabad') {
+            [-32, 32].forEach(mx => {
+                drawBox3D(w, h, showcaseState.yaw, showcaseState.zoom, mx, 0, 10, 108, 10, '#7dd3fc', sideCol);
+            });
+        }
+
+        /* Floating atmospheric particulates & haze veil calibrated by live AQI */
+        const activeCount = Math.round(8 + hazeNorm * (showcaseState.particles.length - 8));
+        ctx.fillStyle = aqi > 200 ? `rgba(251, 146, 60, ${0.25 + hazeNorm * 0.45})` : `rgba(186, 230, 253, ${0.22 + hazeNorm * 0.28})`;
+        for (let i = 0; i < activeCount; i++) {
+            const pt = showcaseState.particles[i];
+            pt.x = (pt.x + pt.speed * dt * (0.6 + hazeNorm)) % 1;
+            const px = pt.x * w;
+            const py = pt.y * h * 0.9;
+            ctx.beginPath();
+            ctx.arc(px, py, pt.size * (0.8 + hazeNorm * 0.9), 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        if (hazeNorm > 0.18) {
+            const fog = ctx.createLinearGradient(0, h * 0.35, 0, h);
+            const rgb = aqi > 300 ? '185, 28, 28' : (aqi > 200 ? '234, 88, 12' : '234, 179, 8');
+            fog.addColorStop(0, `rgba(${rgb}, 0)`);
+            fog.addColorStop(1, `rgba(${rgb}, ${(hazeNorm * 0.38).toFixed(2)})`);
+            ctx.fillStyle = fog;
+            ctx.fillRect(0, 0, w, h);
+        }
+
+        showcaseState.rafId = requestAnimationFrame(render);
+    }
+
+    const resume3D = () => {
+        if (!document.hidden && userSettings.showcase3d !== false && showcaseState.rafId === null) {
+            lastT = performance.now();
+            showcaseState.rafId = requestAnimationFrame(render);
+        }
+    };
+    showcaseResumers.push(resume3D);
+    document.addEventListener('visibilitychange', resume3D);
+    if (userSettings.showcase3d !== false) {
+        showcaseState.rafId = requestAnimationFrame(render);
     }
 }
 
@@ -1046,7 +1325,7 @@ function toggleConsole() {
 
 /* ---------------- CHARTS (Chart.js) ---------------- */
 function getChartThemeColors() {
-    const isLight = userSettings.theme === 'light';
+    const isLight = isLightSurface();
     return {
         gridColor: isLight ? 'rgba(15, 23, 42, 0.1)' : 'rgba(148, 163, 184, 0.12)',
         subtleGrid: isLight ? 'rgba(15, 23, 42, 0.06)' : 'rgba(148, 163, 184, 0.08)',
@@ -1709,6 +1988,7 @@ async function loadReport() {
     }
 
     document.getElementById('kpiStationCount').textContent = stationsCache.length;
+    updateCity3DShowcase(currentCityFilter, null, data.cityAverage, data.cityCategory);
     renderCityPills();
     renderAQITable();
     renderCityBarChart();
@@ -1737,7 +2017,7 @@ function populateStationDropdowns() {
 
 function inspectStation(id) {
     document.getElementById('detailStationSelect').value = id;
-    loadDetail();
+    loadDetail(id, false, true);
     scrollToSection('detailTab');
 }
 
@@ -1748,7 +2028,7 @@ function viewHistoryFor(id) {
     scrollToSection('historyTab');
 }
 
-async function loadDetail(targetId = null, fillEditForm = false) {
+async function loadDetail(targetId = null, fillEditForm = false, focusShowcase = false) {
     const id = targetId || document.getElementById('detailStationSelect').value;
     if (!id) return;
 
@@ -1838,6 +2118,9 @@ async function loadDetail(targetId = null, fillEditForm = false) {
     hb.textContent = finalAqi >= 0 ? `AQI ${finalAqi} • ${finalCat}` : 'Insufficient Data';
     hb.className = `badge ${categoryClass(finalCat)}`;
     updateHealthActionCards(finalAqi, culprit, cAdvisory, data.riskTier);
+    if (focusShowcase && data.station) {
+        updateCity3DShowcase(data.station.city, data.station.place, finalAqi, finalCat);
+    }
     if (chartRows.length > 0) renderPollutantBarChart(chartRows);
 }
 
@@ -2112,7 +2395,7 @@ function bindDashboardEvents() {
     document.getElementById('stationSearch')?.addEventListener('input', renderAQITable);
     document.getElementById('categoryFilter')?.addEventListener('change', renderAQITable);
     document.getElementById('aqiStationSelect')?.addEventListener('change', e => loadDetail(e.target.value, true));
-    document.getElementById('detailStationSelect')?.addEventListener('change', () => loadDetail());
+    document.getElementById('detailStationSelect')?.addEventListener('change', () => loadDetail(null, false, true));
     document.getElementById('historyStationSelect')?.addEventListener('change', (e) => {
         loadApiPastHistory();
         loadStationHistory(e.target.value);
@@ -2306,6 +2589,8 @@ function syncSettingsDrawerInputs() {
     document.querySelectorAll('#settingsThemeChips .theme-chip').forEach(btn => {
         btn.classList.toggle('active', btn.dataset.theme === userSettings.theme);
     });
+    const bgEl = document.getElementById('setBgStyle');
+    if (bgEl) bgEl.value = userSettings.bgStyle || 'auto';
     populateSettingsCityOptions();
     const profEl = document.getElementById('setHealthProfile');
     if (profEl) profEl.value = userSettings.healthProfile || 'general';
@@ -2313,6 +2598,8 @@ function syncSettingsDrawerInputs() {
     if (threshEl) threshEl.value = String(userSettings.alertThreshold || 150);
     const smokeEl = document.getElementById('setSmokeToggle');
     if (smokeEl) smokeEl.checked = Boolean(userSettings.smoke);
+    const showEl = document.getElementById('setShowcaseToggle');
+    if (showEl) showEl.checked = userSettings.showcase3d !== false;
     const compactEl = document.getElementById('setCompactToggle');
     if (compactEl) compactEl.checked = Boolean(userSettings.compact);
     const refreshEl = document.getElementById('setAutoRefresh');
@@ -2342,10 +2629,23 @@ function ensureSettingsDrawer() {
                     <span class="settings-group-title">Visual Theme</span>
                     <div id="settingsThemeChips" class="theme-chips">
                         <button type="button" class="theme-chip" data-theme="midnight">Midnight Slate</button>
-                        <button type="button" class="theme-chip" data-theme="ocean">Deep Ocean</button>
+                        <button type="button" class="theme-chip" data-theme="ocean">Deep Ocean Blue</button>
                         <button type="button" class="theme-chip" data-theme="contrast">High Contrast</button>
                         <button type="button" class="theme-chip" data-theme="light">Daylight Light</button>
                     </div>
+                </div>
+
+                <div class="settings-group">
+                    <label>Background Color
+                        <select id="setBgStyle">
+                            <option value="auto">Theme Default</option>
+                            <option value="cobalt">Cobalt Blue (Vibrant)</option>
+                            <option value="ocean">Deep Ocean Blue</option>
+                            <option value="midnight">Midnight Slate</option>
+                            <option value="obsidian">Obsidian Black</option>
+                            <option value="sky">Soft Sky Daylight</option>
+                        </select>
+                    </label>
                 </div>
 
                 <div class="settings-group">
@@ -2380,8 +2680,12 @@ function ensureSettingsDrawer() {
                 <div class="settings-group">
                     <span class="settings-group-title">Display &amp; Live Sync</span>
                     <label class="toggle-row">
-                        <span>WebGL2 Fluid Smoke Backdrop</span>
+                        <span>Mouse Fluid Smoke Backdrop</span>
                         <input type="checkbox" id="setSmokeToggle">
+                    </label>
+                    <label class="toggle-row">
+                        <span>3D City Cinematic Showcase</span>
+                        <input type="checkbox" id="setShowcaseToggle">
                     </label>
                     <label class="toggle-row">
                         <span>Compact Table &amp; Card Density</span>
@@ -2437,9 +2741,17 @@ function initSettingsDrawer() {
         const chip = e.target.closest('.theme-chip[data-theme]');
         if (!chip) return;
         userSettings.theme = chip.dataset.theme;
+        userSettings.bgStyle = 'auto';
         saveUserSettings();
         applyUserSettings();
         syncSettingsDrawerInputs();
+        refreshActiveCharts();
+    });
+
+    document.getElementById('setBgStyle').addEventListener('change', (e) => {
+        userSettings.bgStyle = e.target.value || 'auto';
+        saveUserSettings();
+        applyUserSettings();
         refreshActiveCharts();
     });
 
@@ -2470,6 +2782,12 @@ function initSettingsDrawer() {
 
     document.getElementById('setSmokeToggle').addEventListener('change', (e) => {
         userSettings.smoke = Boolean(e.target.checked);
+        saveUserSettings();
+        applyUserSettings();
+    });
+
+    document.getElementById('setShowcaseToggle').addEventListener('change', (e) => {
+        userSettings.showcase3d = Boolean(e.target.checked);
         saveUserSettings();
         applyUserSettings();
     });
@@ -2505,6 +2823,7 @@ function initSettingsDrawer() {
 window.addEventListener('DOMContentLoaded', async () => {
     applyUserSettings();
     initFluidSmoke();
+    initCity3DShowcase();
     initMobileNav();
     initSettingsDrawer();
 
