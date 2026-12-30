@@ -1678,11 +1678,23 @@ function aggregateDailyOpenMeteo(hourly) {
     });
 
     const avgArr = arr => arr.length ? arr.reduce((a, b) => a + b, 0) / arr.length : -1;
+    const max8HrAvg = arr => {
+        if (!arr.length) return -1;
+        if (arr.length < 8) return avgArr(arr);
+        let best = -1;
+        for (let i = 0; i <= arr.length - 8; i++) {
+            let sum = 0;
+            for (let k = 0; k < 8; k++) sum += arr[i + k];
+            const mean = sum / 8;
+            if (mean > best) best = mean;
+        }
+        return best;
+    };
     return Object.keys(byDay).sort().map(day => {
         const d = byDay[day];
         const pm10 = Number(avgArr(d.pm10).toFixed(1));
         const pm25 = Number(avgArr(d.pm25).toFixed(1));
-        const aqi = calcCPCBFromDaily(pm10, pm25, avgArr(d.no2), avgArr(d.o3), avgArr(d.co), avgArr(d.so2));
+        const aqi = calcCPCBFromDaily(pm10, pm25, avgArr(d.no2), max8HrAvg(d.o3), max8HrAvg(d.co), avgArr(d.so2));
         const parts = day.split('-');
         return { day, label: `${parts[2]}/${parts[1]}`, pm10, pm25, aqi };
     });
@@ -2204,9 +2216,12 @@ async function loadDetail(targetId = null, fillEditForm = false, focusShowcase =
         `Locality: ${data.station.place}, ${data.station.city}  |  Last Reading: ${data.date}  |  Valid Sensor Hours: ${data.hours}/24`;
 
     const chartRows = [];
+    let pm25Val = NaN, pm10Val = NaN;
     for (const p of (data.pollutants || [])) {
         const hasVal = (p.value !== null && p.value !== undefined);
         const val = hasVal ? Number(p.value) : NaN;
+        if (p.name === 'PM2.5' && !isNaN(val)) pm25Val = val;
+        if (p.name === 'PM10' && !isNaN(val)) pm10Val = val;
         const lim = Number(p.limit);
         const rawPct = (!isNaN(val) && lim > 0) ? Math.round((val / lim) * 100) : 0;
         const barPct = Math.min(100, rawPct);
@@ -2219,7 +2234,7 @@ async function loadDetail(targetId = null, fillEditForm = false, focusShowcase =
 
         const tr = document.createElement('tr');
         tr.innerHTML = `
-            <td data-label="Pollutant"><strong>${escapeHtml(p.name)}</strong></td>
+            <td data-label="Pollutant"><strong>${escapeHtml(p.name)}</strong> <span class="hint">(${p.name === 'CO' ? 'mg/m³' : 'µg/m³'})</span></td>
             <td data-label="Reading">${hasVal ? val.toFixed(2) : 'N/A'}</td>
             <td data-label="Safe Lim">${lim.toFixed(1)}</td>
             <td data-label="Load"><div class="bar-track"><div class="bar-fill ${barCls}" style="width:${barPct}%"></div></div></td>
@@ -2227,6 +2242,20 @@ async function loadDetail(targetId = null, fillEditForm = false, focusShowcase =
             <td data-label="Sub-Idx"><strong>${p.subIndex === null || p.subIndex === undefined ? 'N/A' : escapeHtml(p.subIndex)}</strong></td>
         `;
         document.getElementById('detailTableBody').appendChild(tr);
+    }
+    const expRow = document.getElementById('exposureInsightsRow');
+    if (expRow) {
+        if (!isNaN(pm25Val) || !isNaN(pm10Val)) {
+            expRow.classList.remove('hidden');
+            const cigEl = document.getElementById('expCigVal');
+            const who25El = document.getElementById('expWhoPm25');
+            const who10El = document.getElementById('expWhoPm10');
+            if (cigEl) cigEl.textContent = !isNaN(pm25Val) ? ('~' + (pm25Val / 22).toFixed(1) + ' cig/day') : 'N/A';
+            if (who25El) who25El.textContent = !isNaN(pm25Val) ? (pm25Val <= 15 ? ('Within WHO (' + (pm25Val / 15).toFixed(1) + 'x)') : ((pm25Val / 15).toFixed(1) + 'x WHO limit')) : 'N/A';
+            if (who10El) who10El.textContent = !isNaN(pm10Val) ? (pm10Val <= 45 ? ('Within WHO (' + (pm10Val / 45).toFixed(1) + 'x)') : ((pm10Val / 45).toFixed(1) + 'x WHO limit')) : 'N/A';
+        } else {
+            expRow.classList.add('hidden');
+        }
     }
 
     const finalAqi = data.finalAqi;

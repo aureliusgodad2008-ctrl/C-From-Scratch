@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>India AQI Monitor &amp; Industrial Emission Auditor</title>
     <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><rect width='64' height='64' rx='14' fill='%232563eb'/><text x='50%' y='56%' dominant-baseline='middle' text-anchor='middle' fill='white' font-family='sans-serif' font-weight='bold' font-size='22'>AQI</text></svg>">
-    <link rel="stylesheet" href="style.css?v=20261213r4">
+    <link rel="stylesheet" href="style.css?v=20261230r1">
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.4/dist/chart.umd.min.js" integrity="sha384-NrKB+u6Ts6AtkIhwPixiKTzgSKNblyhlk0Sohlgar9UHUBzai/sgnNNWWd291xqt" crossorigin="anonymous"></script>
     <script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js" integrity="sha384-vV17nr/rMaJqmeZkFUzXLpHdQ+ME5QHKdydaqqN+3Ga39RJlNrTatJxHwGV4ml2C" crossorigin="anonymous"></script>
 </head>
@@ -320,6 +320,25 @@
 
                 <div id="detailMeta" class="meta-bar">Select a locality above to load its personalized recommendations.</div>
 
+                <!-- Scientific Exposure & Global Standard Comparison Strip (IQAir / OpenAQ inspired) -->
+                <div id="exposureInsightsRow" class="exposure-strip hidden">
+                    <div class="exposure-pill">
+                        <span class="exposure-label">Approx. Daily Equivalent</span>
+                        <strong id="expCigVal">--</strong>
+                        <span class="exposure-note">Berkeley Earth: ~22 &mu;g/m&sup3; PM2.5 &approx; 1 cig/day</span>
+                    </div>
+                    <div class="exposure-pill">
+                        <span class="exposure-label">WHO 2021 PM2.5 (15 &mu;g/m&sup3;)</span>
+                        <strong id="expWhoPm25">--</strong>
+                        <span class="exposure-note">vs Indian CPCB 24-hr safe limit (60 &mu;g/m&sup3;)</span>
+                    </div>
+                    <div class="exposure-pill">
+                        <span class="exposure-label">WHO 2021 PM10 (45 &mu;g/m&sup3;)</span>
+                        <strong id="expWhoPm10">--</strong>
+                        <span class="exposure-note">vs Indian CPCB 24-hr safe limit (100 &mu;g/m&sup3;)</span>
+                    </div>
+                </div>
+
                 <div id="advRiskMeter" class="risk-meter-card">
                     <div class="risk-meter-head">
                         <span id="advRiskTierLabel" class="risk-tier-title">CPCB Risk Tier: -- / 6</span>
@@ -553,6 +572,6 @@
         </div>
     </div>
 
-    <script src="script.js?v=20261213r4"></script>
+    <script src="script.js?v=20261230r1"></script>
 </body>
 </html>

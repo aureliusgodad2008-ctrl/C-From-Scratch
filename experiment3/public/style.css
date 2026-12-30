@@ -656,6 +656,44 @@ footer.site-footer {
     border: 1px solid rgba(148, 163, 184, 0.22);
 }
 
+/* Scientific Exposure & WHO Benchmark Strip */
+.exposure-strip {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 10px;
+    margin-bottom: 12px;
+}
+.exposure-pill {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px 14px;
+    border-radius: 11px;
+    background: var(--bg-subcard);
+    border: 1px solid var(--border-subtle);
+    border-left: 3px solid var(--accent);
+}
+.exposure-label {
+    font-size: 0.7rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.6px;
+    color: var(--text-muted);
+}
+.exposure-pill strong {
+    font-size: 1.05rem;
+    color: var(--text-strong);
+}
+.exposure-note {
+    font-size: 0.7rem;
+    color: var(--text-muted);
+}
+html[data-surface="light"] .exposure-pill {
+    background: #f8fafc;
+    border-color: rgba(15, 23, 42, 0.14);
+    border-left-color: #0284c7;
+}
+
 .risk-meter-head {
     display: flex;
     flex-wrap: wrap;
