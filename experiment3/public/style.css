@@ -93,8 +93,15 @@ html[data-surface="light"] body {
     background: radial-gradient(circle at 18% 12%, rgba(56, 189, 248, 0.16), transparent 45%), var(--bg-main);
 }
 
-html.smoke-off #fluidSmokeCanvas,
-html.smoke-off #dustCursorCanvas {
+html.smoke-off #fluidSmokeCanvas {
+    display: none;
+}
+
+html.smoke-trail-off #smokeTrailCanvas {
+    display: none;
+}
+
+html.dust-off #dustCursorCanvas {
     display: none;
 }
 
@@ -258,6 +265,17 @@ html[data-surface="light"] .hero-left::before {
     background: radial-gradient(ellipse at 42% 48%, rgba(232, 241, 251, 0.84) 0%, rgba(232, 241, 251, 0.46) 56%, rgba(232, 241, 251, 0) 84%);
 }
 
+/* Multi-color WebGL2 Fluid Smoke Tracker Overlay (above 3D city, behind readable UI cards) */
+.smoke-trail-canvas {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    z-index: 1;
+    pointer-events: none;
+    display: block;
+}
+
 /* Subtle Interactive Atmospheric Dust-Particle Cursor Overlay (non-blocking above cards, below navbar/modals) */
 .dust-cursor-canvas {
     position: fixed;
@@ -270,9 +288,63 @@ html[data-surface="light"] .hero-left::before {
 }
 
 @media (pointer: coarse), (prefers-reduced-motion: reduce) {
+    .smoke-trail-canvas,
     .dust-cursor-canvas {
         display: none;
     }
+}
+
+/* Multi-select Smoke Tracker Color Palette Chips inside Settings Drawer */
+.smoke-color-chips {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px;
+    margin-top: 6px;
+}
+
+.smoke-color-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 10px;
+    border-radius: 10px;
+    border: 1px solid rgba(148, 163, 184, 0.28);
+    background: rgba(15, 23, 42, 0.45);
+    color: var(--text-main);
+    font-size: 0.78rem;
+    font-weight: 600;
+    cursor: pointer;
+    transition: border-color 0.18s ease, background 0.18s ease, transform 0.15s ease;
+}
+
+.smoke-color-chip:hover {
+    border-color: rgba(148, 163, 184, 0.65);
+    transform: translateY(-1px);
+}
+
+.smoke-color-chip.active {
+    border-color: #38bdf8;
+    background: rgba(56, 189, 248, 0.16);
+    box-shadow: 0 0 0 1px rgba(56, 189, 248, 0.28);
+}
+
+.smoke-color-chip .color-dot {
+    width: 12px;
+    height: 12px;
+    border-radius: 999px;
+    flex-shrink: 0;
+    box-shadow: 0 0 8px currentColor;
+}
+
+html[data-surface="light"] .smoke-color-chip {
+    background: rgba(255, 255, 255, 0.85);
+    border-color: rgba(100, 116, 139, 0.35);
+    color: #0f172a;
+}
+
+html[data-surface="light"] .smoke-color-chip.active {
+    background: rgba(2, 132, 199, 0.14);
+    border-color: #0284c7;
 }
 
 .hero-content,

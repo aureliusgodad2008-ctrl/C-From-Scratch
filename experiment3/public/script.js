@@ -14,6 +14,22 @@ let officialAuthenticated = false;
 function isOfficialActive() { return Boolean(officialSessionToken || officialAuthenticated); }
 
 const SETTINGS_STORAGE_KEY = 'aqi_user_settings_v1';
+const SMOKE_COLOR_PRESETS = {
+    cyan:    { label: 'Cyan',    hex: '#38bdf8', rgb: [0.22, 0.74, 0.97], textRgb: '56, 189, 248' },
+    violet:  { label: 'Violet',  hex: '#a855f7', rgb: [0.66, 0.33, 0.97], textRgb: '168, 85, 247' },
+    emerald: { label: 'Emerald', hex: '#22c55e', rgb: [0.13, 0.77, 0.37], textRgb: '34, 197, 94' },
+    amber:   { label: 'Amber',   hex: '#f59e0b', rgb: [0.96, 0.62, 0.04], textRgb: '245, 158, 11' },
+    coral:   { label: 'Coral',   hex: '#f43f5e', rgb: [0.96, 0.25, 0.37], textRgb: '244, 63, 94' },
+    slate:   { label: 'Slate',   hex: '#94a3b8', rgb: [0.58, 0.64, 0.72], textRgb: '148, 163, 184' }
+};
+
+function getSelectedSmokePalette() {
+    const keys = Array.isArray(userSettings.smokeColors)
+        ? userSettings.smokeColors.filter(k => SMOKE_COLOR_PRESETS[k])
+        : [];
+    return (keys.length > 0 ? keys : ['cyan', 'violet', 'amber']).map(k => SMOKE_COLOR_PRESETS[k]);
+}
+
 const DEFAULT_SETTINGS = {
     theme: 'midnight',
     bgStyle: 'auto',
@@ -21,6 +37,9 @@ const DEFAULT_SETTINGS = {
     healthProfile: 'general',
     alertThreshold: 150,
     smoke: true,
+    smokeTrail: true,
+    dustTrail: true,
+    smokeColors: ['cyan', 'violet', 'amber'],
     showcase3d: true,
     compact: false,
     autoRefreshMin: 0
@@ -58,9 +77,15 @@ function getActiveBackdropColors() {
 function loadUserSettings() {
     try {
         const parsed = JSON.parse(localStorage.getItem(SETTINGS_STORAGE_KEY) || '{}');
-        return { ...DEFAULT_SETTINGS, ...(parsed && typeof parsed === 'object' ? parsed : {}) };
+        const merged = { ...DEFAULT_SETTINGS, ...(parsed && typeof parsed === 'object' ? parsed : {}) };
+        if (!Array.isArray(merged.smokeColors) || merged.smokeColors.filter(k => SMOKE_COLOR_PRESETS[k]).length === 0) {
+            merged.smokeColors = [...DEFAULT_SETTINGS.smokeColors];
+        } else {
+            merged.smokeColors = merged.smokeColors.filter(k => SMOKE_COLOR_PRESETS[k]);
+        }
+        return merged;
     } catch (_) {
-        return { ...DEFAULT_SETTINGS };
+        return { ...DEFAULT_SETTINGS, smokeColors: [...DEFAULT_SETTINGS.smokeColors] };
     }
 }
 
@@ -69,6 +94,8 @@ function saveUserSettings() {
 }
 
 const smokeResumers = [];
+const smokeTrailResumers = [];
+const dustTrailResumers = [];
 const showcaseResumers = [];
 function applyUserSettings() {
     const root = document.documentElement;
@@ -77,6 +104,8 @@ function applyUserSettings() {
     root.dataset.bg = userSettings.bgStyle || 'auto';
     root.dataset.surface = isLightSurface() ? 'light' : 'dark';
     root.classList.toggle('smoke-off', !userSettings.smoke);
+    root.classList.toggle('smoke-trail-off', userSettings.smokeTrail === false);
+    root.classList.toggle('dust-off', userSettings.dustTrail === false);
     root.classList.toggle('density-compact', Boolean(userSettings.compact));
 
     const showcaseEl = document.getElementById('cityShowcaseCard');
@@ -84,6 +113,12 @@ function applyUserSettings() {
 
     if (userSettings.smoke) {
         smokeResumers.forEach(fn => { try { fn(); } catch (_) {} });
+    }
+    if (userSettings.smokeTrail !== false) {
+        smokeTrailResumers.forEach(fn => { try { fn(); } catch (_) {} });
+    }
+    if (userSettings.dustTrail !== false) {
+        dustTrailResumers.forEach(fn => { try { fn(); } catch (_) {} });
     }
     if (userSettings.showcase3d !== false) {
         showcaseResumers.forEach(fn => { try { fn(); } catch (_) {} });
@@ -1165,27 +1200,27 @@ function initDustCursor() {
         });
     }
 
+    let colorPickIdx = 0;
     function getDustRgb() {
+        const pal = getSelectedSmokePalette();
+        const chosen = pal[(colorPickIdx++) % pal.length];
+        const next = pal[(colorPickIdx) % pal.length];
         const isLight = isLightSurface();
-        const v = Number(threeBgState.aqi);
         if (isLight) {
-            return { cool: '38, 108, 168', warm: '146, 114, 78', glow: 'rgba(38, 126, 194, 0.42)', core: 'rgba(56, 142, 204, 0.65)' };
+            return { cool: chosen.textRgb, warm: next.textRgb, glow: 'rgba(' + chosen.textRgb + ', 0.34)', core: 'rgba(' + chosen.textRgb + ', 0.62)' };
         }
-        if (!isNaN(v) && v > 200) {
-            return { cool: '204, 190, 255', warm: '248, 212, 178', glow: 'rgba(204, 190, 255, 0.44)', core: 'rgba(235, 226, 255, 0.72)' };
-        }
-        return { cool: '186, 228, 255', warm: '248, 232, 198', glow: 'rgba(186, 228, 255, 0.44)', core: 'rgba(235, 246, 255, 0.72)' };
+        return { cool: chosen.textRgb, warm: next.textRgb, glow: 'rgba(' + chosen.textRgb + ', 0.42)', core: 'rgba(240, 248, 255, 0.72)' };
     }
 
     function startLoop() {
-        if (rafId === null && !document.hidden && userSettings.smoke) {
+        if (rafId === null && !document.hidden && userSettings.dustTrail !== false) {
             lastTime = performance.now();
             rafId = requestAnimationFrame(step);
         }
     }
 
     window.addEventListener('pointermove', (e) => {
-        if (e.pointerType === 'touch' || !userSettings.smoke) return;
+        if (e.pointerType === 'touch' || userSettings.dustTrail === false) return;
         const nx = e.clientX;
         const ny = e.clientY;
         const vx = pointerActive ? (nx - pointerX) : 0;
@@ -1218,7 +1253,7 @@ function initDustCursor() {
     });
 
     function step(now) {
-        if (document.hidden || !userSettings.smoke) {
+        if (document.hidden || userSettings.dustTrail === false) {
             ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
             rafId = null;
             return;
@@ -1287,14 +1322,488 @@ function initDustCursor() {
     }
 
     const resumeDust = () => {
-        if (document.hidden || !userSettings.smoke) {
+        if (document.hidden || userSettings.dustTrail === false) {
             ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
             return;
         }
         if (pointerActive || particles.length > 0) startLoop();
     };
-    smokeResumers.push(resumeDust);
+    dustTrailResumers.push(resumeDust);
     document.addEventListener('visibilitychange', resumeDust);
+}
+
+/* ---------------- MULTI-COLOR WEBGL2 FLUID SMOKE TRACKER OVERLAY ---------------- */
+function initSmokeTrail() {
+    const canvas = document.getElementById('smokeTrailCanvas');
+    if (!canvas) return;
+    if (window.matchMedia && (
+        window.matchMedia('(pointer: coarse)').matches ||
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    )) return;
+
+    function sizeCanvas() {
+        canvas.width = Math.max(1, window.innerWidth);
+        canvas.height = Math.max(1, window.innerHeight);
+    }
+    sizeCanvas();
+    window.addEventListener('resize', sizeCanvas);
+
+    let ok = false;
+    try { ok = startWebGLSmokeTrail(canvas); } catch (_) { ok = false; }
+    if (!ok) start2DSmokeTrailFallback(canvas);
+}
+
+function startWebGLSmokeTrail(canvas) {
+    const gl = canvas.getContext('webgl2', {
+        alpha: true, premultipliedAlpha: true, depth: false, stencil: false, antialias: false, preserveDrawingBuffer: false
+    });
+    if (!gl) return false;
+    const extFloat = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float');
+    if (!extFloat) return false;
+    gl.getExtension('OES_texture_float_linear');
+
+    const baseVS = `
+        precision highp float;
+        attribute vec2 aPosition;
+        varying vec2 vUv; varying vec2 vL; varying vec2 vR; varying vec2 vT; varying vec2 vB;
+        uniform vec2 texelSize;
+        void main () {
+            vUv = aPosition * 0.5 + 0.5;
+            vL = vUv - vec2(texelSize.x, 0.0);
+            vR = vUv + vec2(texelSize.x, 0.0);
+            vT = vUv + vec2(0.0, texelSize.y);
+            vB = vUv - vec2(0.0, texelSize.y);
+            gl_Position = vec4(aPosition, 0.0, 1.0);
+        }
+    `;
+    const splatFS = `
+        precision highp float;
+        varying vec2 vUv;
+        uniform sampler2D uTarget;
+        uniform float aspectRatio;
+        uniform vec3 color;
+        uniform vec2 point;
+        uniform float radius;
+        void main () {
+            vec2 p = vUv - point;
+            p.x *= aspectRatio;
+            vec3 splat = exp(-dot(p, p) / radius) * color;
+            vec3 base = texture2D(uTarget, vUv).xyz;
+            gl_FragColor = vec4(base + splat, 1.0);
+        }
+    `;
+    const advectionFS = `
+        precision highp float;
+        varying vec2 vUv;
+        uniform sampler2D uVelocity;
+        uniform sampler2D uSource;
+        uniform vec2 texelSize;
+        uniform float dt;
+        uniform float dissipation;
+        void main () {
+            vec2 coord = vUv - dt * texture2D(uVelocity, vUv).xy * texelSize;
+            vec4 result = texture2D(uSource, coord);
+            gl_FragColor = result / (1.0 + dissipation * dt);
+        }
+    `;
+    const curlFS = `
+        precision mediump float;
+        varying vec2 vL; varying vec2 vR; varying vec2 vT; varying vec2 vB;
+        uniform sampler2D uVelocity;
+        void main () {
+            float L = texture2D(uVelocity, vL).y;
+            float R = texture2D(uVelocity, vR).y;
+            float T = texture2D(uVelocity, vT).x;
+            float B = texture2D(uVelocity, vB).x;
+            gl_FragColor = vec4(0.5 * (R - L - T + B), 0.0, 0.0, 1.0);
+        }
+    `;
+    const vorticityFS = `
+        precision highp float;
+        varying vec2 vUv; varying vec2 vL; varying vec2 vR; varying vec2 vT; varying vec2 vB;
+        uniform sampler2D uVelocity;
+        uniform sampler2D uCurl;
+        uniform float curl;
+        uniform float dt;
+        void main () {
+            float L = texture2D(uCurl, vL).x;
+            float R = texture2D(uCurl, vR).x;
+            float T = texture2D(uCurl, vT).x;
+            float B = texture2D(uCurl, vB).x;
+            float C = texture2D(uCurl, vUv).x;
+            vec2 force = 0.5 * vec2(abs(T) - abs(B), abs(R) - abs(L));
+            force /= length(force) + 0.0001;
+            force *= curl * C;
+            force.y *= -1.0;
+            vec2 vel = texture2D(uVelocity, vUv).xy + force * dt;
+            gl_FragColor = vec4(clamp(vel, -1000.0, 1000.0), 0.0, 1.0);
+        }
+    `;
+    const divergenceFS = `
+        precision mediump float;
+        varying vec2 vUv; varying vec2 vL; varying vec2 vR; varying vec2 vT; varying vec2 vB;
+        uniform sampler2D uVelocity;
+        void main () {
+            float L = texture2D(uVelocity, vL).x;
+            float R = texture2D(uVelocity, vR).x;
+            float T = texture2D(uVelocity, vT).y;
+            float B = texture2D(uVelocity, vB).y;
+            vec2 C = texture2D(uVelocity, vUv).xy;
+            if (vL.x < 0.0) L = -C.x;
+            if (vR.x > 1.0) R = -C.x;
+            if (vT.y > 1.0) T = -C.y;
+            if (vB.y < 0.0) B = -C.y;
+            gl_FragColor = vec4(0.5 * (R - L + T - B), 0.0, 0.0, 1.0);
+        }
+    `;
+    const clearFS = `
+        precision mediump float;
+        varying vec2 vUv;
+        uniform sampler2D uTexture;
+        uniform float value;
+        void main () { gl_FragColor = value * texture2D(uTexture, vUv); }
+    `;
+    const pressureFS = `
+        precision mediump float;
+        varying vec2 vUv; varying vec2 vL; varying vec2 vR; varying vec2 vT; varying vec2 vB;
+        uniform sampler2D uPressure;
+        uniform sampler2D uDivergence;
+        void main () {
+            float L = texture2D(uPressure, vL).x;
+            float R = texture2D(uPressure, vR).x;
+            float T = texture2D(uPressure, vT).x;
+            float B = texture2D(uPressure, vB).x;
+            float div = texture2D(uDivergence, vUv).x;
+            gl_FragColor = vec4((L + R + B + T - div) * 0.25, 0.0, 0.0, 1.0);
+        }
+    `;
+    const gradSubFS = `
+        precision mediump float;
+        varying vec2 vUv; varying vec2 vL; varying vec2 vR; varying vec2 vT; varying vec2 vB;
+        uniform sampler2D uPressure;
+        uniform sampler2D uVelocity;
+        void main () {
+            float L = texture2D(uPressure, vL).x;
+            float R = texture2D(uPressure, vR).x;
+            float T = texture2D(uPressure, vT).x;
+            float B = texture2D(uPressure, vB).x;
+            vec2 vel = texture2D(uVelocity, vUv).xy - vec2(R - L, T - B);
+            gl_FragColor = vec4(vel, 0.0, 1.0);
+        }
+    `;
+    const displayFS = `
+        precision highp float;
+        varying vec2 vUv;
+        uniform sampler2D uTexture;
+        uniform float uOpacity;
+        void main () {
+            vec3 c = max(texture2D(uTexture, vUv).rgb, vec3(0.0));
+            float density = max(c.r, max(c.g, c.b));
+            float alpha = clamp(pow(density, 0.90) * uOpacity, 0.0, 0.50);
+            vec3 normCol = density > 0.001 ? clamp(c / max(1.0, density * 0.95), 0.0, 1.0) : vec3(0.0);
+            gl_FragColor = vec4(normCol * alpha, alpha);
+        }
+    `;
+
+    function compile(type, src) {
+        const s = gl.createShader(type);
+        gl.shaderSource(s, src);
+        gl.compileShader(s);
+        return gl.getShaderParameter(s, gl.COMPILE_STATUS) ? s : null;
+    }
+    function createProg(fsSrc) {
+        const vs = compile(gl.VERTEX_SHADER, baseVS);
+        const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
+        if (!vs || !fs) return null;
+        const p = gl.createProgram();
+        gl.attachShader(p, vs); gl.attachShader(p, fs);
+        gl.linkProgram(p);
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS)) return null;
+        const uniforms = {};
+        const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+        for (let i = 0; i < n; i++) {
+            const info = gl.getActiveUniform(p, i);
+            uniforms[info.name] = gl.getUniformLocation(p, info.name);
+        }
+        return { program: p, uniforms };
+    }
+
+    const progs = {
+        splat: createProg(splatFS),
+        advect: createProg(advectionFS),
+        curl: createProg(curlFS),
+        vorticity: createProg(vorticityFS),
+        divergence: createProg(divergenceFS),
+        clear: createProg(clearFS),
+        pressure: createProg(pressureFS),
+        gradSub: createProg(gradSubFS),
+        display: createProg(displayFS)
+    };
+    if (Object.values(progs).some(p => !p)) return false;
+
+    const vbo = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
+    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, -1, 1, 1, 1, 1, -1]), gl.STATIC_DRAW);
+    const ibo = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2, 0, 2, 3]), gl.STATIC_DRAW);
+    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
+    gl.enableVertexAttribArray(0);
+
+    function createFBO(w, h, filter) {
+        gl.activeTexture(gl.TEXTURE0);
+        const tex = gl.createTexture();
+        gl.bindTexture(gl.TEXTURE_2D, tex);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
+        const fbo = gl.createFramebuffer();
+        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
+        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
+        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return null;
+        gl.viewport(0, 0, w, h);
+        gl.clearColor(0, 0, 0, 1);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        return {
+            texture: tex, fbo, width: w, height: h, texelSizeX: 1 / w, texelSizeY: 1 / h,
+            attach(id) { gl.activeTexture(gl.TEXTURE0 + id); gl.bindTexture(gl.TEXTURE_2D, tex); return id; }
+        };
+    }
+    function createDoubleFBO(w, h, filter) {
+        const a = createFBO(w, h, filter), b = createFBO(w, h, filter);
+        if (!a || !b) return null;
+        return {
+            width: w, height: h, texelSizeX: a.texelSizeX, texelSizeY: a.texelSizeY,
+            read: a, write: b,
+            swap() { const t = this.read; this.read = this.write; this.write = t; }
+        };
+    }
+
+    const aspect = Math.max(1, canvas.width / Math.max(1, canvas.height));
+    const simW = Math.round(96 * aspect), simH = 96;
+    const dyeW = Math.round(320 * aspect), dyeH = 320;
+    const dye = createDoubleFBO(dyeW, dyeH, gl.LINEAR);
+    const velocity = createDoubleFBO(simW, simH, gl.LINEAR);
+    const divergence = createFBO(simW, simH, gl.NEAREST);
+    const curl = createFBO(simW, simH, gl.NEAREST);
+    const pressure = createDoubleFBO(simW, simH, gl.NEAREST);
+    if (!dye || !velocity || !divergence || !curl || !pressure) return false;
+
+    function blit(target) {
+        if (!target) {
+            gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        } else {
+            gl.viewport(0, 0, target.width, target.height);
+            gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+        }
+        gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+    }
+
+    let colorPhase = 0;
+    function nextSmokeRgb(stepAmt = 0.08) {
+        const pal = getSelectedSmokePalette();
+        if (pal.length === 1) return pal[0].rgb;
+        colorPhase = (colorPhase + stepAmt) % pal.length;
+        const i0 = Math.floor(colorPhase);
+        const i1 = (i0 + 1) % pal.length;
+        const f = colorPhase - i0;
+        const a = pal[i0].rgb, b = pal[i1].rgb;
+        return [
+            a[0] + (b[0] - a[0]) * f,
+            a[1] + (b[1] - a[1]) * f,
+            a[2] + (b[2] - a[2]) * f
+        ];
+    }
+
+    function splat(x, y, dx, dy, intensity) {
+        const ratio = canvas.width / Math.max(1, canvas.height);
+        const rgb = nextSmokeRgb(0.11);
+        gl.useProgram(progs.splat.program);
+        gl.uniform1i(progs.splat.uniforms.uTarget, velocity.read.attach(0));
+        gl.uniform1f(progs.splat.uniforms.aspectRatio, ratio);
+        gl.uniform2f(progs.splat.uniforms.point, x, y);
+        gl.uniform3f(progs.splat.uniforms.color, dx, dy, 0.0);
+        gl.uniform1f(progs.splat.uniforms.radius, 0.0042);
+        blit(velocity.write); velocity.swap();
+
+        gl.uniform1i(progs.splat.uniforms.uTarget, dye.read.attach(0));
+        gl.uniform3f(progs.splat.uniforms.color, rgb[0] * intensity, rgb[1] * intensity, rgb[2] * intensity);
+        gl.uniform1f(progs.splat.uniforms.radius, 0.0068);
+        blit(dye.write); dye.swap();
+    }
+
+    /* Seed gentle multi-color mist plumes on load */
+    for (let i = 0; i < 4; i++) {
+        const ang = (i / 4) * Math.PI * 2;
+        splat(0.2 + Math.random() * 0.6, 0.25 + Math.random() * 0.5,
+              Math.cos(ang) * 210, Math.sin(ang) * 210, 0.42);
+    }
+
+    const pointer = { x: 0.5, y: 0.5, dx: 0, dy: 0, moved: false, hasPos: false, lastMoveTime: performance.now() };
+    window.addEventListener('pointermove', (e) => {
+        if (e.pointerType === 'touch' || userSettings.smokeTrail === false) return;
+        const nx = e.clientX / Math.max(1, window.innerWidth);
+        const ny = 1.0 - e.clientY / Math.max(1, window.innerHeight);
+        if (!pointer.hasPos) { pointer.x = nx; pointer.y = ny; pointer.hasPos = true; return; }
+        pointer.dx = (nx - pointer.x) * 4200;
+        pointer.dy = (ny - pointer.y) * 4200;
+        pointer.x = nx; pointer.y = ny;
+        pointer.moved = true;
+        pointer.lastMoveTime = performance.now();
+    }, { passive: true });
+
+    let lastTime = performance.now(), ambientTimer = 0, rafId = null;
+    function frame(now) {
+        if (document.hidden || userSettings.smokeTrail === false) {
+            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+            gl.clearColor(0, 0, 0, 0);
+            gl.clear(gl.COLOR_BUFFER_BIT);
+            rafId = null;
+            return;
+        }
+        const dt = Math.min((now - lastTime) / 1000, 0.0166);
+        lastTime = now;
+
+        if (pointer.moved) {
+            pointer.moved = false;
+            splat(pointer.x, pointer.y, pointer.dx, pointer.dy, 0.56);
+        }
+
+        ambientTimer += dt;
+        if (ambientTimer > 2.8 && now - pointer.lastMoveTime > 1800) {
+            ambientTimer = 0;
+            const ang = Math.random() * Math.PI * 2;
+            splat(0.18 + Math.random() * 0.64, 0.22 + Math.random() * 0.56,
+                  Math.cos(ang) * 165, Math.sin(ang) * 165, 0.34);
+        }
+
+        gl.useProgram(progs.curl.program);
+        gl.uniform2f(progs.curl.uniforms.texelSize, velocity.texelSizeX, velocity.texelSizeY);
+        gl.uniform1i(progs.curl.uniforms.uVelocity, velocity.read.attach(0));
+        blit(curl);
+
+        gl.useProgram(progs.vorticity.program);
+        gl.uniform2f(progs.vorticity.uniforms.texelSize, velocity.texelSizeX, velocity.texelSizeY);
+        gl.uniform1i(progs.vorticity.uniforms.uVelocity, velocity.read.attach(0));
+        gl.uniform1i(progs.vorticity.uniforms.uCurl, curl.attach(1));
+        gl.uniform1f(progs.vorticity.uniforms.curl, 22.0);
+        gl.uniform1f(progs.vorticity.uniforms.dt, dt);
+        blit(velocity.write); velocity.swap();
+
+        gl.useProgram(progs.divergence.program);
+        gl.uniform2f(progs.divergence.uniforms.texelSize, velocity.texelSizeX, velocity.texelSizeY);
+        gl.uniform1i(progs.divergence.uniforms.uVelocity, velocity.read.attach(0));
+        blit(divergence);
+
+        gl.useProgram(progs.clear.program);
+        gl.uniform1i(progs.clear.uniforms.uTexture, pressure.read.attach(0));
+        gl.uniform1f(progs.clear.uniforms.value, 0.8);
+        blit(pressure.write); pressure.swap();
+
+        gl.useProgram(progs.pressure.program);
+        gl.uniform2f(progs.pressure.uniforms.texelSize, velocity.texelSizeX, velocity.texelSizeY);
+        gl.uniform1i(progs.pressure.uniforms.uDivergence, divergence.attach(0));
+        for (let i = 0; i < 12; i++) {
+            gl.uniform1i(progs.pressure.uniforms.uPressure, pressure.read.attach(1));
+            blit(pressure.write); pressure.swap();
+        }
+
+        gl.useProgram(progs.gradSub.program);
+        gl.uniform2f(progs.gradSub.uniforms.texelSize, velocity.texelSizeX, velocity.texelSizeY);
+        gl.uniform1i(progs.gradSub.uniforms.uPressure, pressure.read.attach(0));
+        gl.uniform1i(progs.gradSub.uniforms.uVelocity, velocity.read.attach(1));
+        blit(velocity.write); velocity.swap();
+
+        gl.useProgram(progs.advect.program);
+        gl.uniform2f(progs.advect.uniforms.texelSize, velocity.texelSizeX, velocity.texelSizeY);
+        gl.uniform1i(progs.advect.uniforms.uVelocity, velocity.read.attach(0));
+        gl.uniform1i(progs.advect.uniforms.uSource, velocity.read.attach(0));
+        gl.uniform1f(progs.advect.uniforms.dt, dt);
+        gl.uniform1f(progs.advect.uniforms.dissipation, 0.45);
+        blit(velocity.write); velocity.swap();
+
+        gl.uniform1i(progs.advect.uniforms.uVelocity, velocity.read.attach(0));
+        gl.uniform1i(progs.advect.uniforms.uSource, dye.read.attach(1));
+        gl.uniform1f(progs.advect.uniforms.dissipation, 0.62);
+        blit(dye.write); dye.swap();
+
+        gl.bindFramebuffer(gl.FRAMEBUFFER, null);
+        gl.clearColor(0, 0, 0, 0);
+        gl.clear(gl.COLOR_BUFFER_BIT);
+        gl.useProgram(progs.display.program);
+        gl.uniform1i(progs.display.uniforms.uTexture, dye.read.attach(0));
+        gl.uniform1f(progs.display.uniforms.uOpacity, isLightSurface() ? 0.42 : 0.62);
+        blit(null);
+
+        rafId = requestAnimationFrame(frame);
+    }
+
+    const resumeTrail = () => {
+        if (!document.hidden && userSettings.smokeTrail !== false && rafId === null) {
+            lastTime = performance.now();
+            rafId = requestAnimationFrame(frame);
+        }
+    };
+    smokeTrailResumers.push(resumeTrail);
+    document.addEventListener('visibilitychange', resumeTrail);
+    if (userSettings.smokeTrail !== false) {
+        rafId = requestAnimationFrame(frame);
+    }
+    return true;
+}
+
+function start2DSmokeTrailFallback(canvas) {
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+    const puffs = [];
+    let lastX = null, lastY = null, rafId = null, idx = 0;
+
+    window.addEventListener('pointermove', (e) => {
+        if (e.pointerType === 'touch' || userSettings.smokeTrail === false) return;
+        const pal = getSelectedSmokePalette();
+        const chosen = pal[(idx++) % pal.length];
+        const vx = lastX !== null ? (e.clientX - lastX) * 0.2 : 0;
+        const vy = lastY !== null ? (e.clientY - lastY) * 0.2 : 0;
+        lastX = e.clientX; lastY = e.clientY;
+        puffs.push({ x: e.clientX, y: e.clientY, vx, vy, r: 46, alpha: 0.22, rgb: chosen.textRgb });
+        if (puffs.length > 60) puffs.shift();
+        if (rafId === null && !document.hidden) rafId = requestAnimationFrame(loop);
+    }, { passive: true });
+
+    function loop() {
+        if (document.hidden || userSettings.smokeTrail === false) {
+            ctx.clearRect(0, 0, canvas.width, canvas.height);
+            rafId = null;
+            return;
+        }
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        for (let i = puffs.length - 1; i >= 0; i--) {
+            const p = puffs[i];
+            p.x += p.vx; p.y += p.vy;
+            p.vx *= 0.96; p.vy *= 0.96;
+            p.r += 1.3; p.alpha *= 0.965;
+            if (p.alpha < 0.006) { puffs.splice(i, 1); continue; }
+            const g = ctx.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
+            g.addColorStop(0, 'rgba(' + p.rgb + ', ' + p.alpha.toFixed(3) + ')');
+            g.addColorStop(1, 'rgba(' + p.rgb + ', 0)');
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, p.r, 0, Math.PI * 2);
+            ctx.fill();
+        }
+        if (puffs.length > 0) rafId = requestAnimationFrame(loop);
+        else rafId = null;
+    }
+    const resume2D = () => {
+        if (!document.hidden && userSettings.smokeTrail !== false && rafId === null && puffs.length > 0) {
+            rafId = requestAnimationFrame(loop);
+        }
+    };
+    smokeTrailResumers.push(resume2D);
+    document.addEventListener('visibilitychange', resume2D);
 }
 
 function start2DSmokeFallback(canvas) {
@@ -3321,6 +3830,15 @@ function syncSettingsDrawerInputs() {
     if (threshEl) threshEl.value = String(userSettings.alertThreshold || 150);
     const smokeEl = document.getElementById('setSmokeToggle');
     if (smokeEl) smokeEl.checked = Boolean(userSettings.smoke);
+    const trailEl = document.getElementById('setSmokeTrailToggle');
+    if (trailEl) trailEl.checked = userSettings.smokeTrail !== false;
+    const dustEl = document.getElementById('setDustToggle');
+    if (dustEl) dustEl.checked = userSettings.dustTrail !== false;
+    document.querySelectorAll('#setSmokeColors .smoke-color-chip').forEach(btn => {
+        const active = Array.isArray(userSettings.smokeColors) && userSettings.smokeColors.includes(btn.dataset.color);
+        btn.classList.toggle('active', active);
+        btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
     const showEl = document.getElementById('setShowcaseToggle');
     if (showEl) showEl.checked = userSettings.showcase3d !== false;
     const compactEl = document.getElementById('setCompactToggle');
@@ -3403,9 +3921,28 @@ function ensureSettingsDrawer() {
                 <div class="settings-group">
                     <span class="settings-group-title">Display &amp; Live Sync</span>
                     <label class="toggle-row">
-                        <span>3D Skyline &amp; Airflow Backdrop</span>
+                        <span>3D Mumbai City Backdrop</span>
                         <input type="checkbox" id="setSmokeToggle">
                     </label>
+                    <label class="toggle-row">
+                        <span>Interactive Smoke Tracker</span>
+                        <input type="checkbox" id="setSmokeTrailToggle">
+                    </label>
+                    <label class="toggle-row">
+                        <span>Atmospheric Dust Particles</span>
+                        <input type="checkbox" id="setDustToggle">
+                    </label>
+                    <div class="mt-8">
+                        <span class="hint" style="display:block;margin-bottom:4px;">Smoke Tracker Colors (select multiple)</span>
+                        <div id="setSmokeColors" class="smoke-color-chips" role="group" aria-label="Select multiple smoke tracker colors">
+                            <button type="button" class="smoke-color-chip" data-color="cyan"><span class="color-dot" style="background:#38bdf8;color:#38bdf8"></span>Cyan</button>
+                            <button type="button" class="smoke-color-chip" data-color="violet"><span class="color-dot" style="background:#a855f7;color:#a855f7"></span>Violet</button>
+                            <button type="button" class="smoke-color-chip" data-color="emerald"><span class="color-dot" style="background:#22c55e;color:#22c55e"></span>Emerald</button>
+                            <button type="button" class="smoke-color-chip" data-color="amber"><span class="color-dot" style="background:#f59e0b;color:#f59e0b"></span>Amber</button>
+                            <button type="button" class="smoke-color-chip" data-color="coral"><span class="color-dot" style="background:#f43f5e;color:#f43f5e"></span>Coral</button>
+                            <button type="button" class="smoke-color-chip" data-color="slate"><span class="color-dot" style="background:#94a3b8;color:#94a3b8"></span>Slate</button>
+                        </div>
+                    </div>
                     <label class="toggle-row">
                         <span>3D City Cinematic Showcase</span>
                         <input type="checkbox" id="setShowcaseToggle">
@@ -3509,6 +4046,39 @@ function initSettingsDrawer() {
         applyUserSettings();
     });
 
+    document.getElementById('setSmokeTrailToggle').addEventListener('change', (e) => {
+        userSettings.smokeTrail = Boolean(e.target.checked);
+        saveUserSettings();
+        applyUserSettings();
+    });
+
+    document.getElementById('setDustToggle').addEventListener('change', (e) => {
+        userSettings.dustTrail = Boolean(e.target.checked);
+        saveUserSettings();
+        applyUserSettings();
+    });
+
+    document.getElementById('setSmokeColors').addEventListener('click', (e) => {
+        const chip = e.target.closest('.smoke-color-chip[data-color]');
+        if (!chip) return;
+        const colorKey = chip.dataset.color;
+        if (!SMOKE_COLOR_PRESETS[colorKey]) return;
+        const cur = Array.isArray(userSettings.smokeColors) ? [...userSettings.smokeColors] : ['cyan'];
+        const idx = cur.indexOf(colorKey);
+        if (idx >= 0) {
+            if (cur.length <= 1) {
+                showToast('Keep at least one smoke color selected.');
+                return;
+            }
+            cur.splice(idx, 1);
+        } else {
+            cur.push(colorKey);
+        }
+        userSettings.smokeColors = cur;
+        saveUserSettings();
+        syncSettingsDrawerInputs();
+    });
+
     document.getElementById('setShowcaseToggle').addEventListener('change', (e) => {
         userSettings.showcase3d = Boolean(e.target.checked);
         saveUserSettings();
@@ -3546,6 +4116,7 @@ function initSettingsDrawer() {
 window.addEventListener('DOMContentLoaded', async () => {
     applyUserSettings();
     initFluidSmoke();
+    initSmokeTrail();
     initDustCursor();
     initCity3DShowcase();
     initMobileNav();
