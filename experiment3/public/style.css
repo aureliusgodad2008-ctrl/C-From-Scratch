@@ -233,21 +233,38 @@ html.smoke-off #dustCursorCanvas {
     z-index: 0;
     pointer-events: none;
     display: block;
+    opacity: 0.84;
     transition: opacity 0.4s ease;
 }
 
 /* Subtle protective scrim on light surfaces so 3D skyline never obscures dark foreground text */
 html[data-surface="light"] .smoke-canvas {
-    opacity: 0.62;
+    opacity: 0.56;
 }
 
-/* Subtle Interactive Atmospheric Dust-Particle Cursor Overlay */
+/* Subtle feathered scrim behind hero copy so text stays razor-sharp over moving 3D buildings */
+.hero-left {
+    position: relative;
+}
+.hero-left::before {
+    content: "";
+    position: absolute;
+    inset: -34px -44px -34px -34px;
+    background: radial-gradient(ellipse at 42% 48%, rgba(7, 11, 20, 0.72) 0%, rgba(7, 11, 20, 0.36) 56%, rgba(7, 11, 20, 0) 84%);
+    pointer-events: none;
+    z-index: -1;
+}
+html[data-surface="light"] .hero-left::before {
+    background: radial-gradient(ellipse at 42% 48%, rgba(232, 241, 251, 0.84) 0%, rgba(232, 241, 251, 0.46) 56%, rgba(232, 241, 251, 0) 84%);
+}
+
+/* Subtle Interactive Atmospheric Dust-Particle Cursor Overlay (non-blocking above cards, below navbar/modals) */
 .dust-cursor-canvas {
     position: fixed;
     inset: 0;
     width: 100vw;
     height: 100vh;
-    z-index: 1;
+    z-index: 3;
     pointer-events: none;
     display: block;
 }
