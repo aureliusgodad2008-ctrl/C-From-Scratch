@@ -460,6 +460,9 @@ public class Server {
             else if (reqPath.endsWith(".svg")) mime = "image/svg+xml";
             else if (reqPath.endsWith(".png")) mime = "image/png";
             else if (reqPath.endsWith(".ico")) mime = "image/x-icon";
+            else if (reqPath.endsWith(".fbx")) mime = "application/octet-stream";
+            else if (reqPath.endsWith(".glb")) mime = "model/gltf-binary";
+            else if (reqPath.endsWith(".gltf")) mime = "model/gltf+json";
 
             byte[] rawBytes = Files.readAllBytes(filePath);
             boolean useGzip = isCompressibleText && rawBytes.length >= GZIP_MIN_BYTES && acceptsGzip(ex);

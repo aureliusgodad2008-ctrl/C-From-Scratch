@@ -307,13 +307,20 @@ function startThreeCityBackdrop(canvas) {
     );
     camera.position.set(0, 17, 62);
 
-    /* Balanced lighting */
-    const ambientLight = new THREE.AmbientLight(0x93c5fd, initPal.isLight ? 1.15 : 0.65);
-    const keyLight = new THREE.DirectionalLight(0xbae6fd, initPal.isLight ? 0.95 : 1.05);
-    keyLight.position.set(28, 48, 30);
-    const rimLight = new THREE.DirectionalLight(0x6366f1, initPal.isLight ? 0.35 : 0.72);
-    rimLight.position.set(-34, 24, -26);
-    scene.add(ambientLight, keyLight, rimLight);
+    /* Balanced lighting — soft atmospheric hemisphere + key + cool rim */
+    const hemiLight = new THREE.HemisphereLight(
+        initPal.isLight ? 0xe0f2fe : 0x9ec5f8,
+        initPal.isLight ? 0x94a3b8 : 0x1e293b,
+        initPal.isLight ? 1.05 : 0.85
+    );
+    const ambientLight = new THREE.AmbientLight(initPal.isLight ? 0xf1f5f9 : 0x8fb4e8, initPal.isLight ? 0.55 : 0.42);
+    const keyLight = new THREE.DirectionalLight(initPal.isLight ? 0xfff7ed : 0xdbeafe, initPal.isLight ? 1.05 : 1.25);
+    keyLight.position.set(42, 62, 38);
+    const fillLight = new THREE.DirectionalLight(initPal.isLight ? 0xbae6fd : 0xf6c992, initPal.isLight ? 0.35 : 0.38);
+    fillLight.position.set(-48, 28, 32);
+    const rimLight = new THREE.DirectionalLight(0x60a5fa, initPal.isLight ? 0.32 : 0.62);
+    rimLight.position.set(-34, 30, -46);
+    scene.add(hemiLight, ambientLight, keyLight, fillLight, rimLight);
 
     /* Dark reflective coastal water plane + faint cyan coordinate grid */
     const waterGeo = new THREE.PlaneGeometry(280, 260);
@@ -537,6 +544,347 @@ function startThreeCityBackdrop(canvas) {
     const telemetryLines = new THREE.LineSegments(linkGeo, linkMat);
     scene.add(telemetryLines);
 
+    /* FBX Rotating 3D Mumbai City Container (loaded asynchronously; procedural skyline remains as instant fallback) */
+    const prefersReducedMotion = Boolean(
+        window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    );
+    const fbxCityPivot = new THREE.Group();
+    fbxCityPivot.visible = false;
+    scene.add(fbxCityPivot);
+    const fbxLayerRefs = {
+        loaded: false,
+        buildings: [],
+        terrain: [],
+        water: [],
+        bridges: [],
+        trees: []
+    };
+
+    /* Subtle architectural palettes per urban FBX building category */
+    const ARCH_PALETTES = {
+        commercial: [0x4b6e8c, 0x3f6f7b, 0x5d7a94, 0x3a4859, 0x56738a, 0x6f8599, 0x436073, 0x8b7e74],
+        residential: [0xb49f88, 0x997967, 0x6d7f92, 0x8e8378, 0x517080, 0xa89b8d, 0x7a8c8a, 0x56616e],
+        public:      [0x7f8fa0, 0x4e7580, 0xa59985, 0x5b728c, 0x8b98a6, 0x6e8580],
+        other:       [0x485666, 0x5a6e82, 0x3f4c5c, 0x4a6f75, 0x7d7268, 0x647486]
+    };
+
+    function colorizeAndBoxMapBuildingGeometry(rawGeo, paletteHex) {
+        let geo = rawGeo.index ? rawGeo.toNonIndexed() : rawGeo.clone();
+        if (!geo.attributes.normal) geo.computeVertexNormals();
+        const pos = geo.attributes.position;
+        const vCount = pos.count;
+        const triCount = Math.floor(vCount / 3);
+        if (triCount <= 0) return geo;
+
+        /* Determine real-world vertical extent for subtle base-to-roof depth shading */
+        geo.computeBoundingBox();
+        const bb = geo.boundingBox;
+        const minY = bb ? bb.min.y : 0;
+        const spanY = bb ? Math.max(1, bb.max.y - bb.min.y) : 50;
+
+        /* Assign cohesive color per individual building shell using iterative union-find */
+        const parent = new Int32Array(triCount);
+        for (let i = 0; i < triCount; i++) parent[i] = i;
+        const find = (x) => {
+            while (parent[x] !== x) {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            return x;
+        };
+        const union = (a, b) => {
+            const ra = find(a);
+            const rb = find(b);
+            if (ra !== rb) parent[rb] = ra;
+        };
+
+        const useUnionFind = triCount <= 220000;
+        if (useUnionFind) {
+            const vMap = new Map();
+            const q = 4; /* 0.25m quantization merges shared corners of the same building */
+            for (let t = 0; t < triCount; t++) {
+                const base = t * 3;
+                for (let k = 0; k < 3; k++) {
+                    const idx = base + k;
+                    const key = Math.round(pos.getX(idx) * q) + ',' +
+                                Math.round(pos.getY(idx) * q) + ',' +
+                                Math.round(pos.getZ(idx) * q);
+                    const prev = vMap.get(key);
+                    if (prev !== undefined) union(t, prev);
+                    else vMap.set(key, t);
+                }
+            }
+        }
+
+        const colors = new Float32Array(vCount * 3);
+        const uvs = new Float32Array(vCount * 2);
+        const tmpCol = new THREE.Color();
+
+        for (let t = 0; t < triCount; t++) {
+            const i0 = t * 3, i1 = i0 + 1, i2 = i0 + 2;
+            const x0 = pos.getX(i0), y0 = pos.getY(i0), z0 = pos.getZ(i0);
+            const x1 = pos.getX(i1), y1 = pos.getY(i1), z1 = pos.getZ(i1);
+            const x2 = pos.getX(i2), y2 = pos.getY(i2), z2 = pos.getZ(i2);
+
+            let compSeed;
+            if (useUnionFind) {
+                compSeed = find(t);
+            } else {
+                const cx = Math.floor(((x0 + x1 + x2) / 3) / 36);
+                const cz = Math.floor(((z0 + z1 + z2) / 3) / 36);
+                compSeed = Math.abs(cx * 73856093 ^ cz * 19349663);
+            }
+            const h = Math.sin(compSeed * 12.9898 + 4.1414) * 43758.5453;
+            const r = h - Math.floor(h);
+            const palIdx = Math.floor(r * paletteHex.length) % paletteHex.length;
+            tmpCol.setHex(paletteHex[palIdx]);
+
+            /* Face normal for clean box-projected meter-scale UVs (roofs mapped to blank corner) */
+            const ux = x1 - x0, uy = y1 - y0, uz = z1 - z0;
+            const vx = x2 - x0, vy = y2 - y0, vz = z2 - z0;
+            const nx = uy * vz - uz * vy;
+            const ny = uz * vx - ux * vz;
+            const nz = ux * vy - uy * vx;
+            const ax = Math.abs(nx), ay = Math.abs(ny), az = Math.abs(nz);
+            const nLen = Math.hypot(nx, ny, nz) || 1;
+            const isRoof = (ay / nLen) > 0.62;
+            const shadeVar = 0.90 + r * 0.18;
+            const roofMult = isRoof ? 0.84 : 1.0;
+
+            const verts = [[x0, y0, z0, i0], [x1, y1, z1, i1], [x2, y2, z2, i2]];
+            for (let k = 0; k < 3; k++) {
+                const [px, py, pz, vi] = verts[k];
+                const hRatio = Math.min(1, Math.max(0, (py - minY) / spanY));
+                const aoShade = shadeVar * roofMult * (0.76 + 0.24 * Math.pow(hRatio, 0.55));
+                colors[vi * 3]     = Math.min(1, tmpCol.r * aoShade);
+                colors[vi * 3 + 1] = Math.min(1, tmpCol.g * aoShade);
+                colors[vi * 3 + 2] = Math.min(1, tmpCol.b * aoShade);
+
+                if (isRoof) {
+                    uvs[vi * 2] = 0.02;
+                    uvs[vi * 2 + 1] = 0.02;
+                } else if (ax > az) {
+                    uvs[vi * 2] = pz / 28;
+                    uvs[vi * 2 + 1] = py / 34;
+                } else {
+                    uvs[vi * 2] = px / 28;
+                    uvs[vi * 2 + 1] = py / 34;
+                }
+            }
+        }
+
+        geo.setAttribute('color', new THREE.BufferAttribute(colors, 3));
+        geo.setAttribute('uv', new THREE.BufferAttribute(uvs, 2));
+        return geo;
+    }
+
+    function mergeMeshesToSingleGeometry(meshes, rootMatrixInverse) {
+        let totalVerts = 0;
+        const prepared = [];
+        const tmpMat = new THREE.Matrix4();
+        const normMat = new THREE.Matrix3();
+        const v = new THREE.Vector3();
+        const n = new THREE.Vector3();
+
+        for (let i = 0; i < meshes.length; i++) {
+            const m = meshes[i];
+            if (!m.geometry || !m.geometry.attributes || !m.geometry.attributes.position) continue;
+            const g = m.geometry.index ? m.geometry.toNonIndexed() : m.geometry;
+            const cnt = g.attributes.position.count;
+            if (cnt <= 0) continue;
+            totalVerts += cnt;
+            prepared.push({ mesh: m, geo: g, count: cnt });
+        }
+        if (prepared.length === 0 || totalVerts > 1800000) return null;
+
+        const outPos = new Float32Array(totalVerts * 3);
+        const outNorm = new Float32Array(totalVerts * 3);
+        let offset = 0;
+
+        for (let i = 0; i < prepared.length; i++) {
+            const item = prepared[i];
+            const pAttr = item.geo.attributes.position;
+            let nAttr = item.geo.attributes.normal;
+            if (!nAttr) {
+                item.geo.computeVertexNormals();
+                nAttr = item.geo.attributes.normal;
+            }
+            tmpMat.multiplyMatrices(rootMatrixInverse, item.mesh.matrixWorld);
+            normMat.getNormalMatrix(tmpMat);
+
+            for (let k = 0; k < item.count; k++) {
+                v.set(pAttr.getX(k), pAttr.getY(k), pAttr.getZ(k)).applyMatrix4(tmpMat);
+                const o = (offset + k) * 3;
+                outPos[o] = v.x; outPos[o + 1] = v.y; outPos[o + 2] = v.z;
+                if (nAttr) {
+                    n.set(nAttr.getX(k), nAttr.getY(k), nAttr.getZ(k)).applyMatrix3(normMat).normalize();
+                    outNorm[o] = n.x; outNorm[o + 1] = n.y; outNorm[o + 2] = n.z;
+                } else {
+                    outNorm[o + 1] = 1;
+                }
+            }
+            offset += item.count;
+        }
+
+        const merged = new THREE.BufferGeometry();
+        merged.setAttribute('position', new THREE.BufferAttribute(outPos, 3));
+        merged.setAttribute('normal', new THREE.BufferAttribute(outNorm, 3));
+        return merged;
+    }
+
+    function applyFbxThemeColors(pal) {
+        if (!fbxLayerRefs.loaded) return;
+        const bldgTint = pal.isLight ? 0xf8fbff : 0xffffff;
+        const bldgEmissive = pal.isLight ? 0.14 : 0.68;
+        fbxLayerRefs.buildings.forEach(mat => {
+            mat.color.setHex(bldgTint);
+            mat.emissiveIntensity = bldgEmissive;
+            mat.roughness = pal.isLight ? 0.62 : 0.48;
+            mat.metalness = pal.isLight ? 0.18 : 0.34;
+        });
+        fbxLayerRefs.terrain.forEach(mat => {
+            mat.color.setHex(pal.isLight ? 0xc2d1df : 0x1a2636);
+        });
+        fbxLayerRefs.water.forEach(mat => {
+            mat.color.setHex(pal.isLight ? 0x89b7df : 0x09294a);
+        });
+        fbxLayerRefs.bridges.forEach(mat => {
+            mat.color.setHex(pal.isLight ? 0x677e96 : 0x627c99);
+        });
+        fbxLayerRefs.trees.forEach(mat => {
+            mat.color.setHex(pal.isLight ? 0x4b8061 : 0x2d624a);
+        });
+    }
+
+    function loadMumbaiFbxCity() {
+        if (typeof THREE.FBXLoader !== 'function') return;
+        const loader = new THREE.FBXLoader();
+        loader.load('/models/mumbai-city.fbx', (fbxRoot) => {
+            try {
+                fbxRoot.updateMatrixWorld(true);
+                const treeMeshes = [];
+
+                const commercialMat = new THREE.MeshStandardMaterial({
+                    color: 0xffffff, vertexColors: true,
+                    emissive: 0xffffff, emissiveMap: winTex, emissiveIntensity: 0.68,
+                    roughness: 0.46, metalness: 0.38
+                });
+                const residentialMat = new THREE.MeshStandardMaterial({
+                    color: 0xffffff, vertexColors: true,
+                    emissive: 0xffe4b8, emissiveMap: winTex, emissiveIntensity: 0.56,
+                    roughness: 0.62, metalness: 0.22
+                });
+                const publicMat = new THREE.MeshStandardMaterial({
+                    color: 0xffffff, vertexColors: true,
+                    emissive: 0xdbeafe, emissiveMap: winTex, emissiveIntensity: 0.44,
+                    roughness: 0.56, metalness: 0.28
+                });
+                const otherMat = new THREE.MeshStandardMaterial({
+                    color: 0xffffff, vertexColors: true,
+                    emissive: 0xbae6fd, emissiveMap: winTex, emissiveIntensity: 0.46,
+                    roughness: 0.58, metalness: 0.26
+                });
+                const terrainMat = new THREE.MeshStandardMaterial({
+                    color: 0x1a2636, roughness: 0.90, metalness: 0.06
+                });
+                const waterMatFbx = new THREE.MeshStandardMaterial({
+                    color: 0x09294a, roughness: 0.22, metalness: 0.72
+                });
+                const bridgeMat = new THREE.MeshStandardMaterial({
+                    color: 0x627c99, roughness: 0.40, metalness: 0.56
+                });
+                const treeMat = new THREE.MeshStandardMaterial({
+                    color: 0x2d624a, roughness: 0.88, metalness: 0.04
+                });
+
+                fbxLayerRefs.buildings = [commercialMat, residentialMat, publicMat, otherMat];
+                fbxLayerRefs.terrain = [terrainMat];
+                fbxLayerRefs.water = [waterMatFbx];
+                fbxLayerRefs.bridges = [bridgeMat];
+                fbxLayerRefs.trees = [treeMat];
+
+                fbxRoot.traverse((child) => {
+                    if (!child.isMesh) return;
+                    const name = ((child.name || '') + ' ' + ((child.parent && child.parent.name) || '')).toUpperCase();
+                    if (name.includes('COMMERCIAL')) {
+                        child.geometry = colorizeAndBoxMapBuildingGeometry(child.geometry, ARCH_PALETTES.commercial);
+                        child.material = commercialMat;
+                    } else if (name.includes('RESIDENTIAL')) {
+                        child.geometry = colorizeAndBoxMapBuildingGeometry(child.geometry, ARCH_PALETTES.residential);
+                        child.material = residentialMat;
+                    } else if (name.includes('PUBLIC')) {
+                        child.geometry = colorizeAndBoxMapBuildingGeometry(child.geometry, ARCH_PALETTES.public);
+                        child.material = publicMat;
+                    } else if (name.includes('BUILDINGS_OTHER') || name.includes('BUILDING')) {
+                        child.geometry = colorizeAndBoxMapBuildingGeometry(child.geometry, ARCH_PALETTES.other);
+                        child.material = otherMat;
+                    } else if (name.includes('BRIDGE')) {
+                        child.material = bridgeMat;
+                    } else if (name.includes('WATER')) {
+                        child.material = waterMatFbx;
+                    } else if (name.includes('TERRAIN')) {
+                        child.material = terrainMat;
+                    } else if (name.includes('TREE')) {
+                        treeMeshes.push(child);
+                        child.material = treeMat;
+                    } else {
+                        child.material = otherMat;
+                    }
+                });
+
+                /* Collapse 1,700+ tree meshes into 1 draw call while preserving exact geometry */
+                if (treeMeshes.length > 24) {
+                    const invRoot = new THREE.Matrix4().copy(fbxRoot.matrixWorld).invert();
+                    const mergedTreesGeo = mergeMeshesToSingleGeometry(treeMeshes, invRoot);
+                    if (mergedTreesGeo) {
+                        treeMeshes.forEach(tm => { tm.visible = false; });
+                        const mergedTreesMesh = new THREE.Mesh(mergedTreesGeo, treeMat);
+                        mergedTreesMesh.name = 'MERGED_TREES';
+                        fbxRoot.add(mergedTreesMesh);
+                    }
+                }
+
+                /* Center XZ, seat min.y at 0, and scale uniformly (zero distortion!) */
+                const box = new THREE.Box3().setFromObject(fbxRoot);
+                const size = new THREE.Vector3();
+                box.getSize(size);
+                const maxSpan = Math.max(size.x, size.z) || 1;
+                const uniformScale = 118 / maxSpan;
+                fbxRoot.scale.setScalar(uniformScale);
+                fbxRoot.updateMatrixWorld(true);
+
+                const scaledBox = new THREE.Box3().setFromObject(fbxRoot);
+                const center = new THREE.Vector3();
+                scaledBox.getCenter(center);
+                fbxRoot.position.set(-center.x, -scaledBox.min.y, -center.z);
+
+                fbxCityPivot.add(fbxRoot);
+                fbxCityPivot.visible = true;
+                fbxLayerRefs.loaded = true;
+
+                /* Hide procedural placeholder skyline & keep soft ocean backdrop underneath */
+                towersMesh.visible = false;
+                crownsMesh.visible = false;
+                beaconsMesh.visible = false;
+                coastalGroup.visible = false;
+                inlandGroup.visible = false;
+                gridHelper.visible = false;
+                waterPlane.position.y = -0.35;
+
+                applyFbxThemeColors(getThreeThemePalette());
+                if (rafId === null && !document.hidden && userSettings.smoke) {
+                    lastTime = performance.now();
+                    rafId = requestAnimationFrame(frame);
+                }
+            } catch (err) {
+                console.warn('Mumbai FBX processing fallback to procedural skyline:', err);
+            }
+        }, undefined, (err) => {
+            console.warn('Mumbai FBX load skipped; using procedural skyline:', err);
+        });
+    }
+    loadMumbaiFbxCity();
+
     /* Pointer Parallax + Scroll Glide State */
     let targetPx = 0, targetPy = 0, smoothPx = 0, smoothPy = 0, smoothScroll = 0;
     window.addEventListener('pointermove', (e) => {
@@ -575,6 +923,11 @@ function startThreeCityBackdrop(canvas) {
     function applyCityPreset(city) {
         if (city === lastPreset) return;
         lastPreset = city;
+        if (fbxLayerRefs.loaded) {
+            coastalGroup.visible = false;
+            inlandGroup.visible = false;
+            return;
+        }
         const isCoastal = (city === 'ALL' || city === 'Mumbai' || city === 'Chennai');
         coastalGroup.visible = isCoastal;
         inlandGroup.visible = !isCoastal;
@@ -635,8 +988,15 @@ function startThreeCityBackdrop(canvas) {
         beaconMat.color.copy(curB);
         nodeMat.color.copy(curA);
         linkMat.color.copy(curA);
-        ambientLight.intensity = pal.isLight ? 1.15 : 0.65;
-        keyLight.intensity = pal.isLight ? 0.95 : 1.05;
+        ambientLight.intensity = pal.isLight ? 0.55 : 0.42;
+        keyLight.intensity = pal.isLight ? 1.05 : 1.25;
+        hemiLight.intensity = pal.isLight ? 1.05 : 0.85;
+        if (fbxLayerRefs.loaded) {
+            applyFbxThemeColors(pal);
+            if (!prefersReducedMotion) {
+                fbxCityPivot.rotation.y += dt * 0.032; /* Calm slow continuous rotation */
+            }
+        }
 
         const blendChanged = (pal.isLight !== lastIsLight);
         if (blendChanged) lastIsLight = pal.isLight;
@@ -703,14 +1063,22 @@ function startThreeCityBackdrop(canvas) {
         /* Interactive camera parallax (mouse) + forward glide (scroll) */
         const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
         const scrollNorm = Math.min(1, Math.max(0, window.scrollY / maxScroll));
-        smoothPx += (targetPx - smoothPx) * Math.min(1, dt * 3.8);
-        smoothPy += (targetPy - smoothPy) * Math.min(1, dt * 3.8);
-        smoothScroll += (scrollNorm - smoothScroll) * Math.min(1, dt * 4.0);
+        smoothPx += (targetPx - smoothPx) * Math.min(1, dt * (prefersReducedMotion ? 1.5 : 3.2));
+        smoothPy += (targetPy - smoothPy) * Math.min(1, dt * (prefersReducedMotion ? 1.5 : 3.2));
+        smoothScroll += (scrollNorm - smoothScroll) * Math.min(1, dt * 3.8);
 
-        camera.position.x = smoothPx * 5.2 + Math.sin(elapsed * 0.14) * 1.4;
-        camera.position.y = 17.5 - smoothScroll * 5.5 - smoothPy * 2.1;
-        camera.position.z = 62.0 - smoothScroll * 26.0;
-        camera.lookAt(smoothPx * 1.8, 6.2 - smoothScroll * 2.5 - smoothPy * 0.8, -12);
+        const pAmp = prefersReducedMotion ? 0.25 : 1.0;
+        if (fbxLayerRefs.loaded) {
+            camera.position.x = smoothPx * 4.4 * pAmp + (prefersReducedMotion ? 0 : Math.sin(elapsed * 0.12) * 1.1);
+            camera.position.y = 22.5 - smoothScroll * 6.0 - smoothPy * 2.0 * pAmp;
+            camera.position.z = 66.0 - smoothScroll * 22.0;
+            camera.lookAt(smoothPx * 1.5 * pAmp, 3.2 - smoothScroll * 1.8 - smoothPy * 0.6 * pAmp, -4);
+        } else {
+            camera.position.x = smoothPx * 5.2 * pAmp + (prefersReducedMotion ? 0 : Math.sin(elapsed * 0.14) * 1.4);
+            camera.position.y = 17.5 - smoothScroll * 5.5 - smoothPy * 2.1 * pAmp;
+            camera.position.z = 62.0 - smoothScroll * 26.0;
+            camera.lookAt(smoothPx * 1.8 * pAmp, 6.2 - smoothScroll * 2.5 - smoothPy * 0.8 * pAmp, -12);
+        }
 
         renderer.render(scene, camera);
         rafId = requestAnimationFrame(frame);
@@ -728,6 +1096,184 @@ function startThreeCityBackdrop(canvas) {
         rafId = requestAnimationFrame(frame);
     }
     return true;
+}
+
+/* ---------------- SUBTLE INTERACTIVE ATMOSPHERIC DUST-PARTICLE CURSOR ---------------- */
+function initDustCursor() {
+    const canvas = document.getElementById('dustCursorCanvas');
+    if (!canvas) return;
+    if (window.matchMedia && (
+        window.matchMedia('(pointer: coarse)').matches ||
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    )) return;
+
+    const ctx = canvas.getContext('2d');
+    if (!ctx) return;
+
+    let dpr = Math.min(window.devicePixelRatio || 1, 2);
+    function resize() {
+        dpr = Math.min(window.devicePixelRatio || 1, 2);
+        canvas.width = Math.max(1, Math.floor(window.innerWidth * dpr));
+        canvas.height = Math.max(1, Math.floor(window.innerHeight * dpr));
+        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    resize();
+    window.addEventListener('resize', resize);
+
+    const MAX_PARTICLES = 54;
+    const particles = [];
+    let pointerX = -999, pointerY = -999;
+    let cursorX = -999, cursorY = -999;
+    let lastSpawnX = -999, lastSpawnY = -999;
+    let pointerActive = false;
+    let rafId = null;
+    let lastTime = performance.now();
+
+    function spawnDust(x, y, vx, vy, burst = false) {
+        if (particles.length >= MAX_PARTICLES) particles.shift();
+        const life = burst ? (0.9 + Math.random() * 0.65) : (1.1 + Math.random() * 0.9);
+        const angle = Math.random() * Math.PI * 2;
+        const spread = burst ? (14 + Math.random() * 26) : (4 + Math.random() * 11);
+        particles.push({
+            x: x + (Math.random() - 0.5) * 8,
+            y: y + (Math.random() - 0.5) * 8,
+            vx: vx * 0.16 + Math.cos(angle) * spread,
+            vy: vy * 0.14 + Math.sin(angle) * spread - (3 + Math.random() * 6),
+            r: burst ? (1.1 + Math.random() * 1.9) : (1.2 + Math.random() * 2.1),
+            alpha: burst ? (0.20 + Math.random() * 0.18) : (0.14 + Math.random() * 0.24),
+            age: 0,
+            life,
+            driftPhase: Math.random() * Math.PI * 2,
+            driftFreq: 1.4 + Math.random() * 1.8,
+            warm: Math.random() > 0.52
+        });
+    }
+
+    function getDustRgb() {
+        const isLight = isLightSurface();
+        const v = Number(threeBgState.aqi);
+        if (isLight) {
+            return { cool: '56, 118, 168', warm: '120, 140, 158', glow: 'rgba(56, 142, 204, 0.28)' };
+        }
+        if (!isNaN(v) && v > 200) {
+            return { cool: '196, 181, 253', warm: '245, 208, 178', glow: 'rgba(196, 181, 253, 0.30)' };
+        }
+        return { cool: '186, 224, 248', warm: '242, 226, 198', glow: 'rgba(186, 224, 248, 0.30)' };
+    }
+
+    function startLoop() {
+        if (rafId === null && !document.hidden && userSettings.smoke) {
+            lastTime = performance.now();
+            rafId = requestAnimationFrame(step);
+        }
+    }
+
+    window.addEventListener('pointermove', (e) => {
+        if (e.pointerType === 'touch' || !userSettings.smoke) return;
+        const nx = e.clientX;
+        const ny = e.clientY;
+        const vx = pointerActive ? (nx - pointerX) : 0;
+        const vy = pointerActive ? (ny - pointerY) : 0;
+        pointerX = nx;
+        pointerY = ny;
+        if (!pointerActive) {
+            cursorX = nx;
+            cursorY = ny;
+            lastSpawnX = nx;
+            lastSpawnY = ny;
+            pointerActive = true;
+        }
+        const dist = Math.hypot(nx - lastSpawnX, ny - lastSpawnY);
+        const speed = Math.hypot(vx, vy);
+        if (dist >= 11) {
+            spawnDust(nx, ny, vx, vy, false);
+            lastSpawnX = nx;
+            lastSpawnY = ny;
+        }
+        if (speed > 28) {
+            const count = speed > 52 ? 3 : 2;
+            for (let i = 0; i < count; i++) spawnDust(nx, ny, vx * 0.6, vy * 0.6, true);
+        }
+        startLoop();
+    }, { passive: true });
+
+    window.addEventListener('pointerleave', () => {
+        pointerActive = false;
+    });
+
+    function step(now) {
+        if (document.hidden || !userSettings.smoke) {
+            ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+            rafId = null;
+            return;
+        }
+        const dt = Math.min(0.05, (now - lastTime) / 1000);
+        lastTime = now;
+        const w = window.innerWidth;
+        const h = window.innerHeight;
+        ctx.clearRect(0, 0, w, h);
+
+        const pal = getDustRgb();
+
+        if (pointerActive) {
+            cursorX += (pointerX - cursorX) * Math.min(1, dt * 14);
+            cursorY += (pointerY - cursorY) * Math.min(1, dt * 14);
+            const g = ctx.createRadialGradient(cursorX, cursorY, 0.5, cursorX, cursorY, 13);
+            g.addColorStop(0, pal.glow);
+            g.addColorStop(0.45, pal.glow.replace('0.30', '0.09').replace('0.28', '0.09'));
+            g.addColorStop(1, 'rgba(0,0,0,0)');
+            ctx.fillStyle = g;
+            ctx.beginPath();
+            ctx.arc(cursorX, cursorY, 13, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        for (let i = particles.length - 1; i >= 0; i--) {
+            const p = particles[i];
+            p.age += dt;
+            if (p.age >= p.life) {
+                particles.splice(i, 1);
+                continue;
+            }
+            const t = p.age / p.life;
+            const driftX = Math.sin(p.age * p.driftFreq + p.driftPhase) * 8;
+            p.vx *= Math.pow(0.28, dt);
+            p.vy *= Math.pow(0.32, dt);
+            p.x += (p.vx + driftX) * dt;
+            p.y += p.vy * dt;
+
+            const fadeIn = Math.min(1, t / 0.16);
+            const fadeOut = Math.pow(1 - t, 1.45);
+            const op = p.alpha * fadeIn * fadeOut;
+            const rad = p.r * (1 + t * 0.45);
+            const rgb = p.warm ? pal.warm : pal.cool;
+
+            const pg = ctx.createRadialGradient(p.x, p.y, 0.2, p.x, p.y, rad * 2.1);
+            pg.addColorStop(0, `rgba(${rgb}, ${op.toFixed(3)})`);
+            pg.addColorStop(1, `rgba(${rgb}, 0)`);
+            ctx.fillStyle = pg;
+            ctx.beginPath();
+            ctx.arc(p.x, p.y, rad * 2.1, 0, Math.PI * 2);
+            ctx.fill();
+        }
+
+        const cursorSettled = !pointerActive || (Math.hypot(pointerX - cursorX, pointerY - cursorY) < 0.4);
+        if (particles.length > 0 || !cursorSettled) {
+            rafId = requestAnimationFrame(step);
+        } else {
+            rafId = null;
+        }
+    }
+
+    const resumeDust = () => {
+        if (document.hidden || !userSettings.smoke) {
+            ctx.clearRect(0, 0, window.innerWidth, window.innerHeight);
+            return;
+        }
+        if (pointerActive || particles.length > 0) startLoop();
+    };
+    smokeResumers.push(resumeDust);
+    document.addEventListener('visibilitychange', resumeDust);
 }
 
 function start2DSmokeFallback(canvas) {
@@ -2979,6 +3525,7 @@ function initSettingsDrawer() {
 window.addEventListener('DOMContentLoaded', async () => {
     applyUserSettings();
     initFluidSmoke();
+    initDustCursor();
     initCity3DShowcase();
     initMobileNav();
     initSettingsDrawer();

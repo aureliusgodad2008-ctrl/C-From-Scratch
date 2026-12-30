@@ -93,7 +93,8 @@ html[data-surface="light"] body {
     background: radial-gradient(circle at 18% 12%, rgba(56, 189, 248, 0.16), transparent 45%), var(--bg-main);
 }
 
-html.smoke-off #fluidSmokeCanvas {
+html.smoke-off #fluidSmokeCanvas,
+html.smoke-off #dustCursorCanvas {
     display: none;
 }
 
@@ -232,11 +233,29 @@ html.smoke-off #fluidSmokeCanvas {
     z-index: 0;
     pointer-events: none;
     display: block;
+    transition: opacity 0.4s ease;
 }
 
 /* Subtle protective scrim on light surfaces so 3D skyline never obscures dark foreground text */
 html[data-surface="light"] .smoke-canvas {
-    opacity: 0.58;
+    opacity: 0.62;
+}
+
+/* Subtle Interactive Atmospheric Dust-Particle Cursor Overlay */
+.dust-cursor-canvas {
+    position: fixed;
+    inset: 0;
+    width: 100vw;
+    height: 100vh;
+    z-index: 1;
+    pointer-events: none;
+    display: block;
+}
+
+@media (pointer: coarse), (prefers-reduced-motion: reduce) {
+    .dust-cursor-canvas {
+        display: none;
+    }
 }
 
 .hero-content,
