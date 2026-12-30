@@ -2,7 +2,7 @@
  * script.js — Frontend Controller for Mumbai AQI & Industrial Emission Auditor
  *
  * Responsibilities:
- *   1. Renders WebGL2 fluid smoke hero animation (with 2D Canvas fallback & hidden-tab pause).
+ *   1. Renders interactive Three.js 3D city skyline & AQI airflow backdrop (with 2D Canvas fallback & hidden-tab pause).
  *   2. Calls Server.java /api/* endpoints (backed by compiled C `aqi_system --json`) via fetch().
  *   3. Fetches live & 30-day atmospheric history from Open-Meteo (with dynamic geocoding).
  *   4. Renders interactive Chart.js graphs, health guidance cards, CSV exports, and Official CRUD.
@@ -187,417 +187,543 @@ const INDIA_COORDS_BY_NAME = {
     "hyderabad": { lat: 17.3850, lon: 78.4867 }
 };
 
-/* ---------------- SUBTLE SLATE-GREY WEBGL FLUID SMOKE (#475569 / #94A3B8 on #0B0F19) ---------------- */
+/* ---------------- THREE.JS 3D CITY SKYLINE & ATMOSPHERIC AIRFLOW BACKDROP ---------------- */
+const threeBgState = {
+    city: 'ALL',
+    aqi: 126
+};
+
+function setThreeBackdropState(city, aqi) {
+    if (city) threeBgState.city = city;
+    if (aqi != null && !isNaN(Number(aqi))) threeBgState.aqi = Number(aqi);
+}
+
+function getThreeThemePalette() {
+    const key = (userSettings.bgStyle && userSettings.bgStyle !== 'auto')
+        ? userSettings.bgStyle
+        : (userSettings.theme || 'midnight');
+    const palettes = {
+        midnight: { sky: 0x070b14, fogDensity: 0.0112, bldg: 0x0f1a30, water: 0x060d1c, grid: 0x38bdf8, gridOp: 0.12, emissiveInt: 0.92, isLight: false },
+        ocean:    { sky: 0x061b3d, fogDensity: 0.0108, bldg: 0x0c2854, water: 0x041530, grid: 0x38bdf8, gridOp: 0.16, emissiveInt: 0.98, isLight: false },
+        cobalt:   { sky: 0x092356, fogDensity: 0.0105, bldg: 0x10306e, water: 0x06183d, grid: 0x60a5fa, gridOp: 0.18, emissiveInt: 1.04, isLight: false },
+        contrast: { sky: 0x020308, fogDensity: 0.0118, bldg: 0x0a0d16, water: 0x02040a, grid: 0x7dd3fc, gridOp: 0.16, emissiveInt: 1.12, isLight: false },
+        obsidian: { sky: 0x03050a, fogDensity: 0.0118, bldg: 0x0b101c, water: 0x03050c, grid: 0x38bdf8, gridOp: 0.11, emissiveInt: 0.88, isLight: false },
+        light:    { sky: 0xdce8f5, fogDensity: 0.0135, bldg: 0x94a9c4, water: 0xc2d6ec, grid: 0x0284c7, gridOp: 0.18, emissiveInt: 0.25, isLight: true },
+        sky:      { sky: 0xdbe9f8, fogDensity: 0.0135, bldg: 0x90a8c7, water: 0xc0d5eb, grid: 0x0284c7, gridOp: 0.18, emissiveInt: 0.25, isLight: true }
+    };
+    return palettes[key] || palettes.midnight;
+}
+
+function getAqiAirflowColors(aqi) {
+    const v = Number(aqi);
+    if (isNaN(v) || v <= 100) return { a: 0x38bdf8, b: 0x22c55e }; /* Cyan & Emerald */
+    if (v <= 200) return { a: 0x38bdf8, b: 0xeab308 };             /* Electric Cyan & Amber */
+    return { a: 0xa855f7, b: 0xef4444 };                           /* Violet & Coral-Red */
+}
+
+function createWindowGridTexture() {
+    const c = document.createElement('canvas');
+    c.width = 128;
+    c.height = 256;
+    const ctx = c.getContext('2d');
+    ctx.fillStyle = '#070b14';
+    ctx.fillRect(0, 0, c.width, c.height);
+
+    for (let y = 10; y < c.height - 6; y += 10) {
+        for (let x = 8; x < c.width - 8; x += 12) {
+            const seed = Math.sin(x * 12.9898 + y * 78.233) * 43758.5453;
+            const r = seed - Math.floor(seed);
+            if (r > 0.60) {
+                ctx.fillStyle = r > 0.80 ? '#38bdf8' : '#f59e0b';
+                ctx.globalAlpha = 0.55 + (r - 0.60) * 1.1;
+                ctx.fillRect(x, y, 6, 4);
+            } else if (r > 0.45) {
+                ctx.fillStyle = '#64748b';
+                ctx.globalAlpha = 0.22;
+                ctx.fillRect(x, y, 6, 4);
+            }
+        }
+    }
+    ctx.globalAlpha = 1;
+    const tex = new THREE.CanvasTexture(c);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    return tex;
+}
+
+function createGlowDotTexture() {
+    const c = document.createElement('canvas');
+    c.width = 64;
+    c.height = 64;
+    const ctx = c.getContext('2d');
+    const g = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+    g.addColorStop(0, 'rgba(255,255,255,1)');
+    g.addColorStop(0.3, 'rgba(255,255,255,0.65)');
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.fillRect(0, 0, 64, 64);
+    return new THREE.CanvasTexture(c);
+}
+
 function initFluidSmoke() {
     const canvas = document.getElementById('fluidSmokeCanvas');
     if (!canvas) return;
 
-    function sizeCanvas() {
-        canvas.width = Math.max(1, window.innerWidth);
-        canvas.height = Math.max(1, window.innerHeight);
-    }
-    sizeCanvas();
-    window.addEventListener('resize', sizeCanvas);
-
     let ok = false;
-    try { ok = startWebGLFluid(canvas); } catch (e) { ok = false; }
-    if (!ok) start2DSmokeFallback(canvas);
+    try { ok = startThreeCityBackdrop(canvas); } catch (e) { ok = false; }
+    if (!ok) {
+        function sizeCanvas() {
+            canvas.width = Math.max(1, window.innerWidth);
+            canvas.height = Math.max(1, window.innerHeight);
+        }
+        sizeCanvas();
+        window.addEventListener('resize', sizeCanvas);
+        start2DSmokeFallback(canvas);
+    }
 }
 
-function startWebGLFluid(canvas) {
-    const gl = canvas.getContext('webgl2', {
-        alpha: false, depth: false, stencil: false, antialias: false, preserveDrawingBuffer: false
+function startThreeCityBackdrop(canvas) {
+    if (typeof THREE === 'undefined') return false;
+
+    const renderer = new THREE.WebGLRenderer({
+        canvas,
+        antialias: true,
+        alpha: false,
+        powerPreference: 'high-performance'
     });
-    if (!gl) return false;
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight, false);
 
-    const extFloat = gl.getExtension('EXT_color_buffer_float') || gl.getExtension('EXT_color_buffer_half_float');
-    if (!extFloat) return false;
-    gl.getExtension('OES_texture_float_linear');
+    const initPal = getThreeThemePalette();
+    const scene = new THREE.Scene();
+    scene.background = new THREE.Color(initPal.sky);
+    scene.fog = new THREE.FogExp2(initPal.sky, initPal.fogDensity);
 
-    const baseVS = `
-        precision highp float;
-        attribute vec2 aPosition;
-        varying vec2 vUv; varying vec2 vL; varying vec2 vR; varying vec2 vT; varying vec2 vB;
-        uniform vec2 texelSize;
-        void main () {
-            vUv = aPosition * 0.5 + 0.5;
-            vL = vUv - vec2(texelSize.x, 0.0);
-            vR = vUv + vec2(texelSize.x, 0.0);
-            vT = vUv + vec2(0.0, texelSize.y);
-            vB = vUv - vec2(0.0, texelSize.y);
-            gl_Position = vec4(aPosition, 0.0, 1.0);
-        }
-    `;
+    const camera = new THREE.PerspectiveCamera(
+        52,
+        Math.max(1, window.innerWidth) / Math.max(1, window.innerHeight),
+        0.5,
+        280
+    );
+    camera.position.set(0, 17, 62);
 
-    const splatFS = `
-        precision highp float;
-        varying vec2 vUv;
-        uniform sampler2D uTarget;
-        uniform float aspectRatio;
-        uniform vec3 color;
-        uniform vec2 point;
-        uniform float radius;
-        void main () {
-            vec2 p = vUv - point;
-            p.x *= aspectRatio;
-            vec3 splat = exp(-dot(p, p) / radius) * color;
-            vec3 base = texture2D(uTarget, vUv).xyz;
-            gl_FragColor = vec4(base + splat, 1.0);
-        }
-    `;
+    /* Balanced lighting */
+    const ambientLight = new THREE.AmbientLight(0x93c5fd, initPal.isLight ? 1.15 : 0.65);
+    const keyLight = new THREE.DirectionalLight(0xbae6fd, initPal.isLight ? 0.95 : 1.05);
+    keyLight.position.set(28, 48, 30);
+    const rimLight = new THREE.DirectionalLight(0x6366f1, initPal.isLight ? 0.35 : 0.72);
+    rimLight.position.set(-34, 24, -26);
+    scene.add(ambientLight, keyLight, rimLight);
 
-    const advectionFS = `
-        precision highp float;
-        varying vec2 vUv;
-        uniform sampler2D uVelocity;
-        uniform sampler2D uSource;
-        uniform vec2 texelSize;
-        uniform float dt;
-        uniform float dissipation;
-        void main () {
-            vec2 coord = vUv - dt * texture2D(uVelocity, vUv).xy * texelSize;
-            vec4 result = texture2D(uSource, coord);
-            gl_FragColor = result / (1.0 + dissipation * dt);
-        }
-    `;
+    /* Dark reflective coastal water plane + faint cyan coordinate grid */
+    const waterGeo = new THREE.PlaneGeometry(280, 260);
+    const waterMat = new THREE.MeshStandardMaterial({
+        color: initPal.water,
+        metalness: 0.78,
+        roughness: 0.24
+    });
+    const waterPlane = new THREE.Mesh(waterGeo, waterMat);
+    waterPlane.rotation.x = -Math.PI / 2;
+    waterPlane.position.y = 0;
+    scene.add(waterPlane);
 
-    const curlFS = `
-        precision mediump float;
-        varying vec2 vL; varying vec2 vR; varying vec2 vT; varying vec2 vB;
-        uniform sampler2D uVelocity;
-        void main () {
-            float L = texture2D(uVelocity, vL).y;
-            float R = texture2D(uVelocity, vR).y;
-            float T = texture2D(uVelocity, vT).x;
-            float B = texture2D(uVelocity, vB).x;
-            gl_FragColor = vec4(0.5 * (R - L - T + B), 0.0, 0.0, 1.0);
-        }
-    `;
+    const gridHelper = new THREE.GridHelper(220, 44, initPal.grid, initPal.grid);
+    const gridMats = Array.isArray(gridHelper.material) ? gridHelper.material : [gridHelper.material];
+    gridMats.forEach(m => { m.transparent = true; m.opacity = initPal.gridOp; });
+    gridHelper.position.y = 0.04;
+    scene.add(gridHelper);
 
-    const vorticityFS = `
-        precision highp float;
-        varying vec2 vUv; varying vec2 vL; varying vec2 vR; varying vec2 vT; varying vec2 vB;
-        uniform sampler2D uVelocity;
-        uniform sampler2D uCurl;
-        uniform float curl;
-        uniform float dt;
-        void main () {
-            float L = texture2D(uCurl, vL).x;
-            float R = texture2D(uCurl, vR).x;
-            float T = texture2D(uCurl, vT).x;
-            float B = texture2D(uCurl, vB).x;
-            float C = texture2D(uCurl, vUv).x;
-            vec2 force = 0.5 * vec2(abs(T) - abs(B), abs(R) - abs(L));
-            force /= length(force) + 0.0001;
-            force *= curl * C;
-            force.y *= -1.0;
-            vec2 vel = texture2D(uVelocity, vUv).xy + force * dt;
-            gl_FragColor = vec4(clamp(vel, -1000.0, 1000.0), 0.0, 1.0);
-        }
-    `;
+    /* Procedural InstancedMesh City Skyline */
+    const winTex = createWindowGridTexture();
+    const towerGeo = new THREE.BoxGeometry(1, 1, 1);
+    const towerMat = new THREE.MeshStandardMaterial({
+        color: initPal.bldg,
+        emissive: 0xffffff,
+        emissiveMap: winTex,
+        emissiveIntensity: initPal.emissiveInt,
+        metalness: 0.55,
+        roughness: 0.42
+    });
+    const crownMat = new THREE.MeshStandardMaterial({
+        color: 0x162642,
+        metalness: 0.7,
+        roughness: 0.35
+    });
+    const beaconMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.85 });
 
-    const divergenceFS = `
-        precision mediump float;
-        varying vec2 vUv; varying vec2 vL; varying vec2 vR; varying vec2 vT; varying vec2 vB;
-        uniform sampler2D uVelocity;
-        void main () {
-            float L = texture2D(uVelocity, vL).x;
-            float R = texture2D(uVelocity, vR).x;
-            float T = texture2D(uVelocity, vT).y;
-            float B = texture2D(uVelocity, vB).y;
-            vec2 C = texture2D(uVelocity, vUv).xy;
-            if (vL.x < 0.0) L = -C.x;
-            if (vR.x > 1.0) R = -C.x;
-            if (vT.y > 1.0) T = -C.y;
-            if (vB.y < 0.0) B = -C.y;
-            gl_FragColor = vec4(0.5 * (R - L + T - B), 0.0, 0.0, 1.0);
-        }
-    `;
+    const BLDG_COUNT = 180;
+    const crownMeta = [];
+    const beaconMeta = [];
+    const bldgData = [];
+    const dummy = new THREE.Object3D();
 
-    const clearFS = `
-        precision mediump float;
-        varying vec2 vUv;
-        uniform sampler2D uTexture;
-        uniform float value;
-        void main () { gl_FragColor = value * texture2D(uTexture, vUv); }
-    `;
-
-    const pressureFS = `
-        precision mediump float;
-        varying vec2 vUv; varying vec2 vL; varying vec2 vR; varying vec2 vT; varying vec2 vB;
-        uniform sampler2D uPressure;
-        uniform sampler2D uDivergence;
-        void main () {
-            float L = texture2D(uPressure, vL).x;
-            float R = texture2D(uPressure, vR).x;
-            float T = texture2D(uPressure, vT).x;
-            float B = texture2D(uPressure, vB).x;
-            float div = texture2D(uDivergence, vUv).x;
-            gl_FragColor = vec4((L + R + B + T - div) * 0.25, 0.0, 0.0, 1.0);
-        }
-    `;
-
-    const gradSubFS = `
-        precision mediump float;
-        varying vec2 vUv; varying vec2 vL; varying vec2 vR; varying vec2 vT; varying vec2 vB;
-        uniform sampler2D uPressure;
-        uniform sampler2D uVelocity;
-        void main () {
-            float L = texture2D(uPressure, vL).x;
-            float R = texture2D(uPressure, vR).x;
-            float T = texture2D(uPressure, vT).x;
-            float B = texture2D(uPressure, vB).x;
-            vec2 vel = texture2D(uVelocity, vUv).xy - vec2(R - L, T - B);
-            gl_FragColor = vec4(vel, 0.0, 1.0);
-        }
-    `;
-
-    /* Theme-aware fluid smoke using live background/core/wisp uniforms */
-    const displayFS = `
-        precision highp float;
-        varying vec2 vUv;
-        uniform sampler2D uTexture;
-        uniform vec3 uBgColor;
-        uniform vec3 uCoreColor;
-        uniform vec3 uWispColor;
-        uniform float uSmokeMix;
-        void main () {
-            vec3 raw = texture2D(uTexture, vUv).rgb;
-            float mag = max(raw.r, max(raw.g, raw.b));
-            float density = 1.0 - exp(-mag * 1.18);
-
-            vec3 smokeTint = mix(uCoreColor, uWispColor, smoothstep(0.16, 0.85, density));
-            vec3 finalCol  = mix(uBgColor, smokeTint, density * uSmokeMix);
-            gl_FragColor = vec4(finalCol, 1.0);
-        }
-    `;
-
-    function compile(type, src) {
-        const s = gl.createShader(type);
-        gl.shaderSource(s, src);
-        gl.compileShader(s);
-        return gl.getShaderParameter(s, gl.COMPILE_STATUS) ? s : null;
-    }
-
-    function createProg(fsSrc) {
-        const vs = compile(gl.VERTEX_SHADER, baseVS);
-        const fs = compile(gl.FRAGMENT_SHADER, fsSrc);
-        if (!vs || !fs) return null;
-        const p = gl.createProgram();
-        gl.attachShader(p, vs); gl.attachShader(p, fs);
-        gl.bindAttribLocation(p, 0, 'aPosition');
-        gl.linkProgram(p);
-        if (!gl.getProgramParameter(p, gl.LINK_STATUS)) return null;
-        const uniforms = {};
-        const count = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
-        for (let i = 0; i < count; i++) {
-            const name = gl.getActiveUniform(p, i).name;
-            uniforms[name] = gl.getUniformLocation(p, name);
-        }
-        return { program: p, uniforms };
-    }
-
-    const progs = {
-        splat: createProg(splatFS), advect: createProg(advectionFS),
-        curl: createProg(curlFS), vorticity: createProg(vorticityFS),
-        divergence: createProg(divergenceFS), clear: createProg(clearFS),
-        pressure: createProg(pressureFS), gradSub: createProg(gradSubFS),
-        display: createProg(displayFS)
+    /* Deterministic pseudo-random helper for consistent skyline framing */
+    const rand = (seed) => {
+        const s = Math.sin(seed * 91.3458 + 14.13) * 47453.5453;
+        return s - Math.floor(s);
     };
-    if (Object.values(progs).some(p => !p)) return false;
 
-    const vbo = gl.createBuffer();
-    gl.bindBuffer(gl.ARRAY_BUFFER, vbo);
-    gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, -1, 1, 1, 1, 1, -1]), gl.STATIC_DRAW);
-    const ibo = gl.createBuffer();
-    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, ibo);
-    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array([0, 1, 2, 0, 2, 3]), gl.STATIC_DRAW);
-    gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
-    gl.enableVertexAttribArray(0);
-
-    function createFBO(w, h, filter) {
-        gl.activeTexture(gl.TEXTURE0);
-        const tex = gl.createTexture();
-        gl.bindTexture(gl.TEXTURE_2D, tex);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, filter);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, filter);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.HALF_FLOAT, null);
-
-        const fbo = gl.createFramebuffer();
-        gl.bindFramebuffer(gl.FRAMEBUFFER, fbo);
-        gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, tex, 0);
-        if (gl.checkFramebufferStatus(gl.FRAMEBUFFER) !== gl.FRAMEBUFFER_COMPLETE) return null;
-
-        gl.viewport(0, 0, w, h);
-        gl.clearColor(0, 0, 0, 1);
-        gl.clear(gl.COLOR_BUFFER_BIT);
-        return {
-            texture: tex, fbo, width: w, height: h, texelSizeX: 1 / w, texelSizeY: 1 / h,
-            attach(id) { gl.activeTexture(gl.TEXTURE0 + id); gl.bindTexture(gl.TEXTURE_2D, tex); return id; }
-        };
+    for (let i = 0; i < BLDG_COUNT; i++) {
+        const side = i % 2 === 0 ? -1 : 1;
+        const lane = rand(i + 1);
+        const x = lane < 0.72
+            ? side * (16 + rand(i + 17) * 58)
+            : (rand(i + 31) - 0.5) * 140;
+        const z = lane < 0.72
+            ? -8 - rand(i + 47) * 86
+            : -42 - rand(i + 61) * 68;
+        const w = 2.2 + rand(i + 73) * 4.4;
+        const d = 2.2 + rand(i + 89) * 4.4;
+        const distFade = Math.max(0.45, 1.0 - Math.abs(x) / 115);
+        const h = (5.0 + Math.pow(rand(i + 101), 1.65) * 28.0) * distFade;
+        bldgData.push({ x, z, w, d, h });
+        if (h > 13.5) crownMeta.push({ x, z, w: w * 0.62, d: d * 0.62, h: 1.6 + rand(i + 113) * 2.8, baseH: h });
+        if (h > 19.0 && beaconMeta.length < 36) beaconMeta.push({ x, z, y: h + 3.4 });
     }
 
-    function createDoubleFBO(w, h, filter) {
-        const a = createFBO(w, h, filter), b = createFBO(w, h, filter);
-        if (!a || !b) return null;
-        return {
-            width: w, height: h, texelSizeX: a.texelSizeX, texelSizeY: a.texelSizeY,
-            read: a, write: b,
-            swap() { const t = this.read; this.read = this.write; this.write = t; }
-        };
-    }
+    const towersMesh = new THREE.InstancedMesh(towerGeo, towerMat, BLDG_COUNT);
+    const crownsMesh = new THREE.InstancedMesh(towerGeo, crownMat, crownMeta.length);
+    const beaconsMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.28, 8, 8), beaconMat, beaconMeta.length);
 
-    const aspect = Math.max(1, canvas.width / Math.max(1, canvas.height));
-    const simW = Math.round(128 * aspect), simH = 128;
-    const dyeW = Math.round(512 * aspect), dyeH = 512;
-
-    const dye = createDoubleFBO(dyeW, dyeH, gl.LINEAR);
-    const velocity = createDoubleFBO(simW, simH, gl.LINEAR);
-    const divergence = createFBO(simW, simH, gl.NEAREST);
-    const curl = createFBO(simW, simH, gl.NEAREST);
-    const pressure = createDoubleFBO(simW, simH, gl.NEAREST);
-    if (!dye || !velocity || !divergence || !curl || !pressure) return false;
-
-    function blit(target) {
-        if (!target) {
-            gl.viewport(0, 0, gl.drawingBufferWidth, gl.drawingBufferHeight);
-            gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-        } else {
-            gl.viewport(0, 0, target.width, target.height);
-            gl.bindFramebuffer(gl.FRAMEBUFFER, target.fbo);
+    function applySkylineHeights(heightMult) {
+        for (let i = 0; i < bldgData.length; i++) {
+            const b = bldgData[i];
+            const sh = b.h * heightMult;
+            dummy.position.set(b.x, sh * 0.5, b.z);
+            dummy.scale.set(b.w, sh, b.d);
+            dummy.rotation.set(0, 0, 0);
+            dummy.updateMatrix();
+            towersMesh.setMatrixAt(i, dummy.matrix);
         }
-        gl.drawElements(gl.TRIANGLES, 6, gl.UNSIGNED_SHORT, 0);
+        towersMesh.instanceMatrix.needsUpdate = true;
+
+        for (let i = 0; i < crownMeta.length; i++) {
+            const cr = crownMeta[i];
+            const topY = cr.baseH * heightMult;
+            dummy.position.set(cr.x, topY + cr.h * 0.5, cr.z);
+            dummy.scale.set(cr.w, cr.h, cr.d);
+            dummy.updateMatrix();
+            crownsMesh.setMatrixAt(i, dummy.matrix);
+        }
+        crownsMesh.instanceMatrix.needsUpdate = true;
+
+        for (let i = 0; i < beaconMeta.length; i++) {
+            const bc = beaconMeta[i];
+            dummy.position.set(bc.x, bc.y * heightMult, bc.z);
+            dummy.scale.set(1, 1, 1);
+            dummy.updateMatrix();
+            beaconsMesh.setMatrixAt(i, dummy.matrix);
+        }
+        beaconsMesh.instanceMatrix.needsUpdate = true;
+    }
+    applySkylineHeights(1.0);
+    scene.add(towersMesh, crownsMesh, beaconsMesh);
+
+    /* Coastal Suspension Bridge Group (ALL, Mumbai, Chennai) */
+    const coastalGroup = new THREE.Group();
+    const bridgeDeckMat = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.72 });
+    const pylonMat = new THREE.MeshStandardMaterial({ color: 0x1e3a5f, metalness: 0.75, roughness: 0.35 });
+
+    const deck = new THREE.Mesh(new THREE.BoxGeometry(84, 0.38, 1.5), bridgeDeckMat);
+    deck.position.set(0, 3.6, -2);
+    coastalGroup.add(deck);
+
+    const cablePts = [];
+    [-19, 19].forEach(px => {
+        [-0.7, 0.7].forEach(pz => {
+            const leg = new THREE.Mesh(new THREE.CylinderGeometry(0.18, 0.42, 16.5, 6), pylonMat);
+            leg.position.set(px, 8.2, -2 + pz);
+            leg.rotation.x = pz > 0 ? -0.04 : 0.04;
+            coastalGroup.add(leg);
+        });
+        const cross = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.4, 2.0), bridgeDeckMat);
+        cross.position.set(px, 12.2, -2);
+        coastalGroup.add(cross);
+
+        for (let s = -4; s <= 4; s++) {
+            if (s === 0) continue;
+            const deckX = px + s * 3.8;
+            cablePts.push(px, 15.8, -2, deckX, 3.7, -2);
+        }
+    });
+    const cableGeo = new THREE.BufferGeometry();
+    cableGeo.setAttribute('position', new THREE.Float32BufferAttribute(cablePts, 3));
+    const cableMat = new THREE.LineBasicMaterial({ color: 0x7dd3fc, transparent: true, opacity: 0.48 });
+    coastalGroup.add(new THREE.LineSegments(cableGeo, cableMat));
+    scene.add(coastalGroup);
+
+    /* Inland Ring-Road Light Trails Group (Delhi, Bengaluru, Pune, Hyderabad) */
+    const inlandGroup = new THREE.Group();
+    const ringMatA = new THREE.MeshBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.46 });
+    const ringMatB = new THREE.MeshBasicMaterial({ color: 0xf59e0b, transparent: true, opacity: 0.36 });
+    [16, 26, 38].forEach((radius, idx) => {
+        const ring = new THREE.Mesh(
+            new THREE.RingGeometry(radius, radius + 0.32, 64),
+            idx === 1 ? ringMatB : ringMatA
+        );
+        ring.rotation.x = -Math.PI / 2;
+        ring.position.set(0, 0.14, -22);
+        inlandGroup.add(ring);
+    });
+    inlandGroup.visible = false;
+    scene.add(inlandGroup);
+
+    /* 5 Smooth Undulating AQI-Reactive 3D Airflow Ribbons */
+    const ribbons = [];
+    const RIBBON_COUNT = 5;
+    const SEGMENTS = 44;
+    for (let r = 0; r < RIBBON_COUNT; r++) {
+        const baseY = 6.5 + r * 3.1;
+        const baseZ = -26 + r * 9.5;
+        const geo = new THREE.BufferGeometry();
+        const positions = new Float32Array((SEGMENTS + 1) * 2 * 3);
+        const indices = [];
+        for (let s = 0; s < SEGMENTS; s++) {
+            const a = s * 2;
+            const b = a + 1;
+            const c = a + 2;
+            const d = a + 3;
+            indices.push(a, c, b, b, c, d);
+        }
+        geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        geo.setIndex(indices);
+
+        const mat = new THREE.MeshBasicMaterial({
+            color: 0x38bdf8,
+            transparent: true,
+            opacity: r % 2 === 0 ? 0.22 : 0.16,
+            side: THREE.DoubleSide,
+            depthWrite: false,
+            blending: THREE.AdditiveBlending
+        });
+        const mesh = new THREE.Mesh(geo, mat);
+        scene.add(mesh);
+        ribbons.push({ mesh, geo, mat, baseY, baseZ, phase: r * 1.35, width: 1.45 + (r % 2) * 0.55 });
     }
 
-    function splat(x, y, dx, dy, intensity) {
-        const ratio = canvas.width / Math.max(1, canvas.height);
-        gl.useProgram(progs.splat.program);
-        gl.uniform1i(progs.splat.uniforms.uTarget, velocity.read.attach(0));
-        gl.uniform1f(progs.splat.uniforms.aspectRatio, ratio);
-        gl.uniform2f(progs.splat.uniforms.point, x, y);
-        gl.uniform3f(progs.splat.uniforms.color, dx, dy, 0.0);
-        gl.uniform1f(progs.splat.uniforms.radius, 0.0045);
-        blit(velocity.write); velocity.swap();
-
-        gl.uniform1i(progs.splat.uniforms.uTarget, dye.read.attach(0));
-        gl.uniform3f(progs.splat.uniforms.color, intensity, intensity, intensity);
-        gl.uniform1f(progs.splat.uniforms.radius, 0.0075);
-        blit(dye.write); dye.swap();
+    /* Floating Sensor / Particulate Nodes + Faint Telemetry Lines */
+    const NODE_COUNT = 78;
+    const nodeBase = [];
+    const nodePos = new Float32Array(NODE_COUNT * 3);
+    for (let i = 0; i < NODE_COUNT; i++) {
+        const nx = (rand(i + 211) - 0.5) * 116;
+        const ny = 4.0 + rand(i + 223) * 24.0;
+        const nz = -48 + rand(i + 239) * 68;
+        nodeBase.push({ x: nx, y: ny, z: nz, speed: 0.4 + rand(i + 251) * 0.9, phase: rand(i + 263) * Math.PI * 2 });
+        nodePos[i * 3] = nx;
+        nodePos[i * 3 + 1] = ny;
+        nodePos[i * 3 + 2] = nz;
     }
+    const nodeGeo = new THREE.BufferGeometry();
+    nodeGeo.setAttribute('position', new THREE.BufferAttribute(nodePos, 3));
+    const nodeMat = new THREE.PointsMaterial({
+        size: 1.45,
+        map: createGlowDotTexture(),
+        color: 0x38bdf8,
+        transparent: true,
+        opacity: 0.85,
+        depthWrite: false,
+        blending: THREE.AdditiveBlending
+    });
+    const nodePoints = new THREE.Points(nodeGeo, nodeMat);
+    scene.add(nodePoints);
 
-    /* Seed gentle volumetric grey mist plumes on load */
-    for (let i = 0; i < 6; i++) {
-        const ang = (i / 6) * Math.PI * 2;
-        splat(0.2 + Math.random() * 0.6, 0.2 + Math.random() * 0.6,
-              Math.cos(ang) * 240, Math.sin(ang) * 240, 0.42);
-    }
+    const MAX_LINKS = 120;
+    const linkPos = new Float32Array(MAX_LINKS * 6);
+    const linkGeo = new THREE.BufferGeometry();
+    linkGeo.setAttribute('position', new THREE.BufferAttribute(linkPos, 3));
+    linkGeo.setDrawRange(0, 0);
+    const linkMat = new THREE.LineBasicMaterial({ color: 0x38bdf8, transparent: true, opacity: 0.14 });
+    const telemetryLines = new THREE.LineSegments(linkGeo, linkMat);
+    scene.add(telemetryLines);
 
-    const pointer = { x: 0.5, y: 0.5, dx: 0, dy: 0, moved: false, hasPos: false, lastMoveTime: performance.now() };
+    /* Pointer Parallax + Scroll Glide State */
+    let targetPx = 0, targetPy = 0, smoothPx = 0, smoothPy = 0, smoothScroll = 0;
     window.addEventListener('pointermove', (e) => {
-        const nx = e.clientX / Math.max(1, window.innerWidth);
-        const ny = 1.0 - e.clientY / Math.max(1, window.innerHeight);
-        if (!pointer.hasPos) { pointer.x = nx; pointer.y = ny; pointer.hasPos = true; return; }
-        pointer.dx = (nx - pointer.x) * 4400;
-        pointer.dy = (ny - pointer.y) * 4400;
-        pointer.x = nx; pointer.y = ny;
-        pointer.moved = true;
-        pointer.lastMoveTime = performance.now();
+        targetPx = (e.clientX / Math.max(1, window.innerWidth) - 0.5) * 2;
+        targetPy = (e.clientY / Math.max(1, window.innerHeight) - 0.5) * 2;
     }, { passive: true });
 
-    let lastTime = performance.now(), ambientTimer = 0, rafId = null;
+    function onResize() {
+        const w = Math.max(1, window.innerWidth);
+        const h = Math.max(1, window.innerHeight);
+        camera.aspect = w / h;
+        camera.updateProjectionMatrix();
+        renderer.setSize(w, h, false);
+    }
+    window.addEventListener('resize', onResize);
+
+    const curSky = new THREE.Color(initPal.sky);
+    const tgtSky = new THREE.Color(initPal.sky);
+    const curBldg = new THREE.Color(initPal.bldg);
+    const tgtBldg = new THREE.Color(initPal.bldg);
+    const curWater = new THREE.Color(initPal.water);
+    const tgtWater = new THREE.Color(initPal.water);
+    const curGrid = new THREE.Color(initPal.grid);
+    const tgtGrid = new THREE.Color(initPal.grid);
+    const curA = new THREE.Color(0x38bdf8);
+    const tgtA = new THREE.Color(0x38bdf8);
+    const curB = new THREE.Color(0xeab308);
+    const tgtB = new THREE.Color(0xeab308);
+
+    let lastPreset = '';
+    let lastIsLight = initPal.isLight;
+    let lastTime = performance.now();
+    let elapsed = 0;
+    let rafId = null;
+
+    function applyCityPreset(city) {
+        if (city === lastPreset) return;
+        lastPreset = city;
+        const isCoastal = (city === 'ALL' || city === 'Mumbai' || city === 'Chennai');
+        coastalGroup.visible = isCoastal;
+        inlandGroup.visible = !isCoastal;
+        const scaleMap = {
+            ALL: 1.0, Mumbai: 1.18, Chennai: 0.92,
+            Delhi: 1.05, Bengaluru: 1.12, Pune: 0.88, Hyderabad: 1.02
+        };
+        applySkylineHeights(scaleMap[city] || 1.0);
+    }
 
     function frame(now) {
         if (document.hidden || !userSettings.smoke) {
             rafId = null;
             return;
         }
-        const dt = Math.min((now - lastTime) / 1000, 0.0166);
+        const dt = Math.min(0.05, (now - lastTime) / 1000);
         lastTime = now;
+        elapsed += dt;
 
-        if (pointer.moved) {
-            pointer.moved = false;
-            splat(pointer.x, pointer.y, pointer.dx, pointer.dy, 0.34);
+        /* Sync city preset */
+        applyCityPreset(threeBgState.city || 'ALL');
+
+        /* Smooth theme + AQI color interpolation */
+        const pal = getThreeThemePalette();
+        const aqiCols = getAqiAirflowColors(threeBgState.aqi);
+        tgtSky.setHex(pal.sky);
+        tgtBldg.setHex(pal.bldg);
+        tgtWater.setHex(pal.water);
+        tgtGrid.setHex(pal.grid);
+        tgtA.setHex(aqiCols.a);
+        tgtB.setHex(aqiCols.b);
+
+        const lerpRate = Math.min(1, dt * 3.5);
+        curSky.lerp(tgtSky, lerpRate);
+        curBldg.lerp(tgtBldg, lerpRate);
+        curWater.lerp(tgtWater, lerpRate);
+        curGrid.lerp(tgtGrid, lerpRate);
+        curA.lerp(tgtA, lerpRate);
+        curB.lerp(tgtB, lerpRate);
+
+        scene.background.copy(curSky);
+        scene.fog.color.copy(curSky);
+        const aqiHazeBoost = Math.min(0.004, Math.max(0, (threeBgState.aqi - 100) / 500) * 0.0035);
+        scene.fog.density = pal.fogDensity + aqiHazeBoost;
+
+        towerMat.color.copy(curBldg);
+        towerMat.emissiveIntensity = pal.emissiveInt;
+        crownMat.color.setHex(pal.isLight ? 0x7c93b0 : 0x162642);
+        crownMat.emissive.copy(curA);
+        crownMat.emissiveIntensity = pal.isLight ? 0.08 : 0.22;
+        pylonMat.color.setHex(pal.isLight ? 0x647d9e : 0x1e3a5f);
+        waterMat.color.copy(curWater);
+        gridMats.forEach(m => { m.color.copy(curGrid); m.opacity = pal.gridOp; });
+        bridgeDeckMat.color.copy(curA);
+        cableMat.color.copy(curA);
+        ringMatA.color.copy(curA);
+        ringMatB.color.copy(curB);
+        beaconMat.color.copy(curB);
+        nodeMat.color.copy(curA);
+        linkMat.color.copy(curA);
+        ambientLight.intensity = pal.isLight ? 1.15 : 0.65;
+        keyLight.intensity = pal.isLight ? 0.95 : 1.05;
+
+        const blendChanged = (pal.isLight !== lastIsLight);
+        if (blendChanged) lastIsLight = pal.isLight;
+
+        /* Animate 5 undulating translucent 3D airflow ribbons */
+        for (let r = 0; r < ribbons.length; r++) {
+            const rb = ribbons[r];
+            rb.mat.color.copy(r % 2 === 0 ? curA : curB);
+            if (blendChanged) {
+                rb.mat.blending = pal.isLight ? THREE.NormalBlending : THREE.AdditiveBlending;
+                rb.mat.needsUpdate = true;
+            }
+            rb.mat.opacity = pal.isLight ? 0.24 : (r % 2 === 0 ? 0.22 : 0.16);
+
+            const posAttr = rb.geo.attributes.position;
+            const arr = posAttr.array;
+            for (let s = 0; s <= SEGMENTS; s++) {
+                const t = s / SEGMENTS;
+                const x = (t - 0.5) * 136;
+                const waveY = rb.baseY + Math.sin(t * 5.2 + elapsed * 0.85 + rb.phase) * 2.2
+                                       + Math.cos(t * 2.6 - elapsed * 0.45 + rb.phase) * 1.1;
+                const waveZ = rb.baseZ + Math.cos(t * 3.8 + elapsed * 0.5 + rb.phase) * 2.8;
+                const halfW = rb.width * (0.55 + Math.sin(t * Math.PI) * 0.45);
+                const idx = s * 6;
+                arr[idx] = x;     arr[idx + 1] = waveY + halfW; arr[idx + 2] = waveZ;
+                arr[idx + 3] = x; arr[idx + 4] = waveY - halfW; arr[idx + 5] = waveZ + 0.6;
+            }
+            posAttr.needsUpdate = true;
         }
 
-        ambientTimer += dt;
-        if (ambientTimer > 2.4 && now - pointer.lastMoveTime > 1500) {
-            ambientTimer = 0;
-            const ang = Math.random() * Math.PI * 2;
-            splat(0.15 + Math.random() * 0.7, 0.15 + Math.random() * 0.7,
-                  Math.cos(ang) * 190, Math.sin(ang) * 190, 0.32);
+        /* Animate floating sensor nodes & faint telemetry connecting lines */
+        const nArr = nodeGeo.attributes.position.array;
+        for (let i = 0; i < NODE_COUNT; i++) {
+            const b = nodeBase[i];
+            nArr[i * 3] = b.x + Math.sin(elapsed * 0.3 + b.phase) * 1.8;
+            nArr[i * 3 + 1] = b.y + Math.cos(elapsed * b.speed + b.phase) * 1.4;
+            nArr[i * 3 + 2] = b.z + Math.sin(elapsed * 0.25 + b.phase) * 1.5;
+        }
+        nodeGeo.attributes.position.needsUpdate = true;
+        if (blendChanged) {
+            nodeMat.blending = pal.isLight ? THREE.NormalBlending : THREE.AdditiveBlending;
+            nodeMat.needsUpdate = true;
         }
 
-        gl.useProgram(progs.curl.program);
-        gl.uniform2f(progs.curl.uniforms.texelSize, velocity.texelSizeX, velocity.texelSizeY);
-        gl.uniform1i(progs.curl.uniforms.uVelocity, velocity.read.attach(0));
-        blit(curl);
-
-        gl.useProgram(progs.vorticity.program);
-        gl.uniform2f(progs.vorticity.uniforms.texelSize, velocity.texelSizeX, velocity.texelSizeY);
-        gl.uniform1i(progs.vorticity.uniforms.uVelocity, velocity.read.attach(0));
-        gl.uniform1i(progs.vorticity.uniforms.uCurl, curl.attach(1));
-        gl.uniform1f(progs.vorticity.uniforms.curl, 22.0);
-        gl.uniform1f(progs.vorticity.uniforms.dt, dt);
-        blit(velocity.write); velocity.swap();
-
-        gl.useProgram(progs.divergence.program);
-        gl.uniform2f(progs.divergence.uniforms.texelSize, velocity.texelSizeX, velocity.texelSizeY);
-        gl.uniform1i(progs.divergence.uniforms.uVelocity, velocity.read.attach(0));
-        blit(divergence);
-
-        gl.useProgram(progs.clear.program);
-        gl.uniform1i(progs.clear.uniforms.uTexture, pressure.read.attach(0));
-        gl.uniform1f(progs.clear.uniforms.value, 0.8);
-        blit(pressure.write); pressure.swap();
-
-        gl.useProgram(progs.pressure.program);
-        gl.uniform2f(progs.pressure.uniforms.texelSize, velocity.texelSizeX, velocity.texelSizeY);
-        gl.uniform1i(progs.pressure.uniforms.uDivergence, divergence.attach(0));
-        for (let i = 0; i < 16; i++) {
-            gl.uniform1i(progs.pressure.uniforms.uPressure, pressure.read.attach(1));
-            blit(pressure.write); pressure.swap();
+        let linkIdx = 0;
+        const maxDistSq = 18 * 18;
+        for (let i = 0; i < NODE_COUNT && linkIdx < MAX_LINKS; i++) {
+            const ix = nArr[i * 3], iy = nArr[i * 3 + 1], iz = nArr[i * 3 + 2];
+            for (let j = i + 1; j < NODE_COUNT && linkIdx < MAX_LINKS; j++) {
+                const dx = ix - nArr[j * 3];
+                const dy = iy - nArr[j * 3 + 1];
+                const dz = iz - nArr[j * 3 + 2];
+                if (dx * dx + dy * dy + dz * dz < maxDistSq) {
+                    const o = linkIdx * 6;
+                    linkPos[o] = ix; linkPos[o + 1] = iy; linkPos[o + 2] = iz;
+                    linkPos[o + 3] = nArr[j * 3]; linkPos[o + 4] = nArr[j * 3 + 1]; linkPos[o + 5] = nArr[j * 3 + 2];
+                    linkIdx++;
+                }
+            }
         }
+        linkGeo.setDrawRange(0, linkIdx * 2);
+        linkGeo.attributes.position.needsUpdate = true;
 
-        gl.useProgram(progs.gradSub.program);
-        gl.uniform2f(progs.gradSub.uniforms.texelSize, velocity.texelSizeX, velocity.texelSizeY);
-        gl.uniform1i(progs.gradSub.uniforms.uPressure, pressure.read.attach(0));
-        gl.uniform1i(progs.gradSub.uniforms.uVelocity, velocity.read.attach(1));
-        blit(velocity.write); velocity.swap();
+        /* Interactive camera parallax (mouse) + forward glide (scroll) */
+        const maxScroll = Math.max(1, document.documentElement.scrollHeight - window.innerHeight);
+        const scrollNorm = Math.min(1, Math.max(0, window.scrollY / maxScroll));
+        smoothPx += (targetPx - smoothPx) * Math.min(1, dt * 3.8);
+        smoothPy += (targetPy - smoothPy) * Math.min(1, dt * 3.8);
+        smoothScroll += (scrollNorm - smoothScroll) * Math.min(1, dt * 4.0);
 
-        gl.useProgram(progs.advect.program);
-        gl.uniform2f(progs.advect.uniforms.texelSize, velocity.texelSizeX, velocity.texelSizeY);
-        gl.uniform1i(progs.advect.uniforms.uVelocity, velocity.read.attach(0));
-        gl.uniform1i(progs.advect.uniforms.uSource, velocity.read.attach(0));
-        gl.uniform1f(progs.advect.uniforms.dt, dt);
-        gl.uniform1f(progs.advect.uniforms.dissipation, 0.45);
-        blit(velocity.write); velocity.swap();
+        camera.position.x = smoothPx * 5.2 + Math.sin(elapsed * 0.14) * 1.4;
+        camera.position.y = 17.5 - smoothScroll * 5.5 - smoothPy * 2.1;
+        camera.position.z = 62.0 - smoothScroll * 26.0;
+        camera.lookAt(smoothPx * 1.8, 6.2 - smoothScroll * 2.5 - smoothPy * 0.8, -12);
 
-        gl.uniform1i(progs.advect.uniforms.uVelocity, velocity.read.attach(0));
-        gl.uniform1i(progs.advect.uniforms.uSource, dye.read.attach(1));
-        gl.uniform1f(progs.advect.uniforms.dissipation, 0.55);
-        blit(dye.write); dye.swap();
-
-        const pal = getActiveBackdropColors();
-        gl.useProgram(progs.display.program);
-        gl.uniform1i(progs.display.uniforms.uTexture, dye.read.attach(0));
-        gl.uniform3f(progs.display.uniforms.uBgColor, pal.bg[0], pal.bg[1], pal.bg[2]);
-        gl.uniform3f(progs.display.uniforms.uCoreColor, pal.core[0], pal.core[1], pal.core[2]);
-        gl.uniform3f(progs.display.uniforms.uWispColor, pal.wisp[0], pal.wisp[1], pal.wisp[2]);
-        gl.uniform1f(progs.display.uniforms.uSmokeMix, pal.mix);
-        blit(null);
-
+        renderer.render(scene, camera);
         rafId = requestAnimationFrame(frame);
     }
-    const resumeWebGL = () => {
+
+    const resumeThree = () => {
         if (!document.hidden && userSettings.smoke && rafId === null) {
             lastTime = performance.now();
             rafId = requestAnimationFrame(frame);
         }
     };
-    smokeResumers.push(resumeWebGL);
-    document.addEventListener('visibilitychange', resumeWebGL);
+    smokeResumers.push(resumeThree);
+    document.addEventListener('visibilitychange', resumeThree);
     if (userSettings.smoke) {
         rafId = requestAnimationFrame(frame);
     }
@@ -694,6 +820,7 @@ function updateCity3DShowcase(city, place, aqi, category) {
     showcaseState.place = nextPlace;
     if (aqi != null && !isNaN(Number(aqi))) showcaseState.aqi = Number(aqi);
     if (category) showcaseState.category = category;
+    setThreeBackdropState(nextCity, showcaseState.aqi);
     showcaseState.targetZoom = nextPlace ? Math.min(1.72, meta.zoom + 0.24) : meta.zoom;
 
     if (prevKey !== nextKey) {
@@ -2680,7 +2807,7 @@ function ensureSettingsDrawer() {
                 <div class="settings-group">
                     <span class="settings-group-title">Display &amp; Live Sync</span>
                     <label class="toggle-row">
-                        <span>Mouse Fluid Smoke Backdrop</span>
+                        <span>3D Skyline &amp; Airflow Backdrop</span>
                         <input type="checkbox" id="setSmokeToggle">
                     </label>
                     <label class="toggle-row">

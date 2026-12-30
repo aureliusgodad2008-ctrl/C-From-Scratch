@@ -1,8 +1,8 @@
 :root,
 html[data-theme="midnight"] {
-    --bg-main: #0B0F19;
-    --bg-topbar: rgba(11, 15, 25, 0.88);
-    --bg-card: rgba(13, 19, 33, 0.84);
+    --bg-main: #070b14;
+    --bg-topbar: rgba(7, 11, 20, 0.88);
+    --bg-card: rgba(11, 17, 30, 0.80);
     --bg-surface: rgba(15, 23, 42, 0.9);
     --bg-subcard: rgba(30, 41, 59, 0.68);
     --text-strong: #ffffff;
@@ -223,7 +223,7 @@ html.smoke-off #fluidSmokeCanvas {
     50% { transform: scale(1.06); box-shadow: 0 0 36px rgba(56, 189, 248, 0.55); }
 }
 
-/* Full-Viewport Interactive Slate-Grey Fluid Smoke Canvas */
+/* Full-Viewport Interactive Three.js 3D Skyline & Atmospheric Backdrop */
 .smoke-canvas {
     position: fixed;
     inset: 0;
@@ -232,6 +232,11 @@ html.smoke-off #fluidSmokeCanvas {
     z-index: 0;
     pointer-events: none;
     display: block;
+}
+
+/* Subtle protective scrim on light surfaces so 3D skyline never obscures dark foreground text */
+html[data-surface="light"] .smoke-canvas {
+    opacity: 0.58;
 }
 
 .hero-content,
